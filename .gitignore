@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+hud_preview.png
+
+# Datasets, weights, logs, and secrets
+data/
+logs/
+*.zip
+*.pt
+*.onnx
+*.tflite
+.env
+.env.*
