@@ -29,6 +29,7 @@ datasets/
 checkpoints/
 runs/
 artifacts/
+models/
 
 # Python / notebooks / OS / IDE
 __pycache__/

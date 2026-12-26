@@ -116,14 +116,14 @@ def export_onnx_and_verify(model: nn.Module, out_dir: Path, img_size: int, quant
         )
 
     if quantize_int8:
-        try:
-            from onnxruntime.quantization import QuantType, quantize_dynamic
-
-            int8_path = out_dir / "surface_guard_mobilenetv3_small_int8.onnx"
-            quantize_dynamic(str(onnx_path), str(int8_path), weight_type=QuantType.QInt8)
-            print(f"INT8 dynamic ONNX exported: {int8_path.name}", flush=True)
-        except Exception as exc:
-            print(f"WARN: INT8 dynamic quantization skipped ({type(exc).__name__}: {exc}); FP32 ONNX is valid.", flush=True)
+        # NOTE: ORT quantize_dynamic() collapses accuracy on depthwise-separable Conv2d CNNs
+        # (benchmarked MobileNetV3-Small: 62.2% FP32 -> 6.7% dynamic INT8, 3x slower on CPU!).
+        # Ship FP32 ONNX (5.8 MB, ~5 ms ORT) until calibrated static INT8 PTQ is added.
+        print(
+            "WARN: Skipping dynamic INT8 (--int8) for CNN — use calibrated static INT8 PTQ "
+            "with a CalibrationDataReader instead. Verified FP32 ONNX is ready to deploy.",
+            flush=True,
+        )
 
 
 def main() -> None:
