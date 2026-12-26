@@ -87,6 +87,7 @@ def export_onnx_and_verify(model: nn.Module, out_dir: Path, img_size: int, quant
         output_names=["logits"],
         dynamic_axes={"rgb": {0: "batch"}, "logits": {0: "batch"}},
         opset_version=17,
+        dynamo=False,  # Avoid PyTorch 2.9+ dynamo/onnxscript requirement on Colab
     )
     onnx.checker.check_model(str(onnx_path))
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
@@ -99,11 +100,14 @@ def export_onnx_and_verify(model: nn.Module, out_dir: Path, img_size: int, quant
         raise AssertionError(f"PyTorch vs ONNX mismatch too large: {max_diff}")
 
     if quantize_int8:
-        from onnxruntime.quantization import QuantType, quantize_dynamic
+        try:
+            from onnxruntime.quantization import QuantType, quantize_dynamic
 
-        int8_path = out_dir / "surface_guard_mobilenetv3_small_int8.onnx"
-        quantize_dynamic(str(onnx_path), str(int8_path), weight_type=QuantType.QInt8)
-        print(f"INT8 dynamic ONNX exported: {int8_path.name}")
+            int8_path = out_dir / "surface_guard_mobilenetv3_small_int8.onnx"
+            quantize_dynamic(str(onnx_path), str(int8_path), weight_type=QuantType.QInt8)
+            print(f"INT8 dynamic ONNX exported: {int8_path.name}", flush=True)
+        except Exception as exc:
+            print(f"WARN: INT8 dynamic quantization skipped ({type(exc).__name__}: {exc}); FP32 ONNX is valid.", flush=True)
 
 
 def main() -> None:
@@ -194,9 +198,9 @@ def main() -> None:
         if score >= best_score:
             best_score = score
             torch.save(model.state_dict(), best_pt)
-        print(f"ep {epoch:02d}/{args.epochs} | val_acc={acc:.3f} | false_safe={false_safe} ({false_safe_rate:.1%})")
+        print(f"ep {epoch:02d}/{args.epochs} | val_acc={acc:.3f} | false_safe={false_safe} ({false_safe_rate:.1%})", flush=True)
 
-    model.load_state_dict(torch.load(best_pt, map_location=device))
+    model.load_state_dict(torch.load(best_pt, map_location=device, weights_only=True))
     model.eval()
     ys, ps = [], []
     with torch.no_grad():
