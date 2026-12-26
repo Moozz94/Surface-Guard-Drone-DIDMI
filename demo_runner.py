@@ -18,7 +18,10 @@ def _synthetic_patch(kind: str, alt_m: float):
     h, w = 36, 36
     rng = np.random.default_rng(7)
     if kind == "SAFE_LAND":
-        rgb = np.full((h, w, 3), (145, 138, 120), dtype=np.uint8)
+        rgb = np.clip(
+            np.full((h, w, 3), (145, 138, 120), dtype=np.int16) + rng.integers(-8, 9, size=(h, w, 3)),
+            0, 255,
+        ).astype(np.uint8)
         depth = np.full((h, w), alt_m, dtype=np.float32) + rng.normal(0, 0.01, (h, w)).astype(np.float32)
         nir = np.full((h, w), 0.62, dtype=np.float32)
     elif kind == "WATER":
@@ -34,7 +37,11 @@ def _synthetic_patch(kind: str, alt_m: float):
         rgb = np.full((h, w, 3), (45, 140, 45), dtype=np.uint8)
         depth = np.full((h, w), alt_m + 1.4, dtype=np.float32)
         nir = np.full((h, w), 0.70, dtype=np.float32)
-        rgb[12:24, 6:30] = (118, 86, 62)
+        bark = np.clip(
+            np.full((12, 24, 3), (118, 86, 62), dtype=np.int16) + rng.integers(-12, 13, size=(12, 24, 3)),
+            0, 255,
+        ).astype(np.uint8)
+        rgb[12:24, 6:30] = bark
         depth[12:24, 6:30] = alt_m
         nir[12:24, 6:30] = 0.42
     return rgb, depth, nir

@@ -72,6 +72,9 @@ class SurfaceReport:
     dropout_ratio: float
     porosity_ratio: float                  # Fraction of deep fall-through gaps
     reason: str = ""
+    sharpness_var: float = 0.0
+    water_depth_est_m: Optional[float] = None
+    water_depth_regime: str = "NONE"
 
 
 @dataclass
@@ -104,6 +107,9 @@ class TelemetryHUDData:
     rth_battery_needed_pct: float
     rth_battery_margin_pct: float
     status_message: str
+    rth_possible: bool = True
+    pilot_pickup_required: bool = False
+    pickup_target_xyz: Optional[Tuple[float, float, float]] = None
 
 
 @dataclass(frozen=True)

@@ -21,13 +21,19 @@ def format_hud_text(hud: TelemetryHUDData) -> str:
         else "UNAVAILABLE (RECALCULATING)"
     )
     solid_tag = "SOLID" if hud.is_solid else "UNSAFE/POROUS"
+    rth_tag = "OK" if hud.rth_possible else "CANNOT RTH"
+    pickup_line = (
+        f"\n  PICKUP    : PILOT PICKUP REQUIRED -> ({hud.pickup_target_xyz[0]:.1f}, {hud.pickup_target_xyz[1]:.1f}, {hud.pickup_target_xyz[2]:.1f}m)"
+        if hud.pilot_pickup_required and hud.pickup_target_xyz is not None
+        else ("\n  PICKUP    : PILOT PICKUP REQUIRED (searching safe spot)" if hud.pilot_pickup_required else "")
+    )
     return (
         f"[BATT {hud.battery_pct:5.1f}% | {hud.remaining_flight_s:5.1f}s rem] "
         f"[SURF {hud.surface_type.value} ({solid_tag}) | {hud.stage.value}]\n"
         f"  LAND SPOT : {land_str}\n"
         f"  RTH HOME  : {hud.rth_dist_m:.1f}m | {hud.rth_time_s:.1f}s | "
-        f"Need {hud.rth_battery_needed_pct:.1f}% (Margin {hud.rth_battery_margin_pct:+.1f}%)\n"
-        f"  ALERT     : {hud.alert_level.value} | {hud.status_message}"
+        f"Need {hud.rth_battery_needed_pct:.1f}% (Margin {hud.rth_battery_margin_pct:+.1f}%) [{rth_tag}]\n"
+        f"  ALERT     : {hud.alert_level.value} | {hud.status_message}{pickup_line}"
     )
 
 
@@ -61,11 +67,12 @@ def draw_hud_overlay(frame_bgr: np.ndarray, hud: TelemetryHUDData) -> np.ndarray
         else "LAND: UNPREDICTABLE - RESCANNING"
     )
     solid_str = "SOLID" if hud.is_solid else "NO-LAND/POROUS"
+    rth_flag = "OK" if hud.rth_possible else "NO RTH - PICKUP"
     lines = [
         (f"BATT: {hud.battery_pct:5.1f}%  ({hud.remaining_flight_s:.1f}s left)  [{hud.alert_level.value}]", accent),
         (f"SURF: {hud.surface_type.value} ({solid_str}) | {hud.stage.value}", (235, 235, 235)),
         (land_line, (120, 240, 180) if hud.prediction_reliable else (0, 165, 255)),
-        (f"RTH : {hud.rth_dist_m:.1f}m | {hud.rth_time_s:.1f}s | Need {hud.rth_battery_needed_pct:.1f}%", (255, 220, 120)),
+        (f"RTH : {hud.rth_dist_m:.1f}m | {hud.rth_time_s:.1f}s | Need {hud.rth_battery_needed_pct:.1f}% [{rth_flag}]", (255, 220, 120) if hud.rth_possible else (40, 80, 255)),
         (f"RTH MARGIN: {hud.rth_battery_margin_pct:+.1f}%  {'[RESCAN]' if hud.rescan_triggered else ''}", (80, 220, 100) if hud.rth_battery_margin_pct > 2 else (40, 80, 255)),
         (hud.status_message[:62], (210, 210, 210)),
     ]

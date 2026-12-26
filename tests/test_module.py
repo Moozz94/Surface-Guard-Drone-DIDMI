@@ -119,3 +119,171 @@ def test_1pct_terminal_perches_on_solid_branch_and_disarms():
     dec2 = guard.update(0.1, (20.0, 0.0, 0.95), br_rep, imu_accel_norm=15.8)
     assert dec2.action == LandingAction.CUT_MOTORS_DISARM
     assert dec2.pickup_xyz == (20.0, 0.0, 0.95)
+
+
+def test_every_1pct_drop_triggers_automatic_rescan():
+    det = SurfaceDetector()
+    guard = BatteryRTHGuard(home_xyz=(0.0, 0.0, 2.0), cfg=GuardConfig(total_flight_time_s=100.0))
+    ok_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.CRUISE)
+
+    # Non-checkpoint integer drop (77% -> 76%) must still trigger automatic rescan
+    guard.set_battery_pct(77.2)
+    guard.update(0.05, (2.0, 0.0, 2.0), ok_rep)
+    dec = guard.update(0.5, (2.5, 0.0, 2.0), ok_rep)
+    assert dec.request_camera_rescan is True
+    assert dec.action == LandingAction.RESCAN_RECALCULATE
+
+
+def test_cannot_rth_warns_pilot_and_diverts_to_safe_pickup_spot():
+    det = SurfaceDetector()
+    guard = BatteryRTHGuard(
+        home_xyz=(0.0, 0.0, 2.0),
+        cfg=GuardConfig(total_flight_time_s=100.0, reserve_buffer_s=4.0, warn_margin_s=10.0),
+    )
+    safe_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.CRUISE)
+    water_rep = det.analyze(*_patch((40, 85, 135), np.nan, 0.10), altitude_m=2.0, stage=DescentStage.CRUISE)
+
+    # Discover a safe landing area far from home, then fly over water 2m past it
+    guard.set_battery_pct(60.0)
+    guard.update(0.1, (38.0, 0.0, 2.0), safe_rep)
+
+    # Even if RTH was triggered, battery (40%) < RTH required (~43.2%) -> MUST abort RTH & warn pilot for pickup
+    guard.trigger_rth()
+    guard.set_battery_pct(40.0)
+    dec = guard.update(0.1, (40.0, 0.0, 2.0), water_rep)
+    assert dec.hud.rth_possible is False
+    assert dec.hud.pilot_pickup_required is True
+    assert dec.hud.alert_level == AlertLevel.SAFE_LAND_DIVERT
+    assert dec.action == LandingAction.TRANSIT_TO_SPOT
+    assert dec.target_xyz == (38.0, 0.0, 2.0)
+    assert dec.pickup_xyz == (38.0, 0.0, 2.0)
+    assert "PILOT PICKUP REQUIRED" in format_hud_text(dec.hud)
+    assert "CANNOT RTH" in format_hud_text(dec.hud)
+
+
+def test_water_ripple_dispersion_shallow_and_deep_saturation():
+    import math
+    from water_physics import WaterPhysicsConfig, analyze_ripple_frames, solve_water_depth_m
+
+    cfg = WaterPhysicsConfig()
+    # Ground-truth shallow wave: lambda=0.5m, h=0.05m -> compute exact dispersion freq
+    lam = 0.50
+    h_true = 0.05
+    k = 2.0 * math.pi / lam
+    omega = math.sqrt((cfg.gravity_mps2 * k + (cfg.surface_tension_n_m / cfg.water_density_kg_m3) * k**3) * math.tanh(k * h_true))
+    f_true = omega / (2.0 * math.pi)
+    h_est, regime = solve_water_depth_m(f_true, lam, cfg)
+    assert regime == "SHALLOW_RESOLVED"
+    assert h_est is not None and abs(h_est - h_true) < 1e-4
+
+    # Deep-water saturation must return None, never a fabricated depth
+    f_deep = math.sqrt(cfg.gravity_mps2 * k) / (2.0 * math.pi)
+    h_deep, regime_deep = solve_water_depth_m(f_deep, lam, cfg)
+    assert regime_deep == "DEEP_OR_SATURATED"
+    assert h_deep is None
+
+    # Synthetic traveling wave FFT test (12 frames, dt=0.05s, m/px=0.025 -> 1.6m field)
+    dt_s, m_per_px = 0.05, 0.025
+    xs = np.arange(64, dtype=np.float32) * m_per_px
+    frames = []
+    for i in range(12):
+        wave = 0.5 + 0.15 * np.sin(2.0 * math.pi * (xs / lam - f_true * i * dt_s))
+        frames.append(np.tile(wave, (64, 1)).astype(np.float32))
+    rep = analyze_ripple_frames(frames, dt_s, m_per_px, cfg)
+    assert rep.ripple_detected is True
+    assert rep.wavelength_m > 0.0 and rep.freq_hz > 0.0
+
+    # Flat static frames -> no ripple
+    still = [np.full((32, 32), 0.5, dtype=np.float32) for _ in range(6)]
+    assert analyze_ripple_frames(still, 0.05, 0.02, cfg).ripple_detected is False
+
+
+def test_ige_water_advisory_and_non_negotiable_veto_gate():
+    from water_physics import (
+        RippleReport,
+        WaterPhysicsConfig,
+        apply_safety_veto,
+        compute_image_sharpness,
+        estimate_ige_water_advisory,
+    )
+
+    cfg = WaterPhysicsConfig(rotor_radius_m=0.12, min_water_clearance_m=1.0)
+    # Too low over water -> spray risk, speed cap 0.0 (climb clear!)
+    low_ige = estimate_ige_water_advisory(0.30, cfg)
+    assert low_ige.advisory_only is True
+    assert low_ige.spray_risk is True
+    assert low_ige.recommended_max_speed_mps == 0.0
+    assert 0.55 <= low_ige.hover_power_factor <= 1.0
+
+    # Safe altitude over water -> capped advisory, no spray risk
+    hi_ige = estimate_ige_water_advisory(2.0, cfg)
+    assert hi_ige.spray_risk is False
+    assert hi_ige.recommended_max_speed_mps == cfg.max_advisory_speed_mps
+
+    # Sharpness check: flat blurry frame vetoed; textured sharp frame passes
+    det = SurfaceDetector()
+    safe_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.STAGE_2_VERIFY)
+    blur_v = apply_safety_veto(safe_rep, sharpness_var=0.0, cfg=cfg)
+    assert blur_v.vetoed is True and blur_v.veto_source == "SHARPNESS"
+
+    # Ripple ALWAYS vetoes landing even if depth says SAFE_LAND and ML says SAFE_LAND 0.99!
+    ripple = RippleReport(True, 1.5, 0.4, 0.04, "SHALLOW_RESOLVED", 0.08, "Shallow ripple detected")
+    rip_v = apply_safety_veto(
+        safe_rep, sharpness_var=120.0, ripple=ripple,
+        advisor_label=SurfaceType.SAFE_LAND, advisor_conf=0.99, cfg=cfg,
+    )
+    assert rip_v.vetoed is True and rip_v.veto_source == "RIPPLE"
+    assert rip_v.final_surface == SurfaceType.WATER
+    assert rip_v.water_depth_est_m == 0.04
+
+    # ML low-confidence hazard vetoes immediately even when depth looks flat
+    ml_v = apply_safety_veto(
+        safe_rep, sharpness_var=120.0,
+        advisor_label=SurfaceType.GLASS_GLARE, advisor_conf=0.45, cfg=cfg,
+    )
+    assert ml_v.vetoed is True and ml_v.veto_source == "ML_HAZARD"
+
+    # Agreement on sharp, ripple-free SAFE_LAND clears landing
+    ok_v = apply_safety_veto(
+        safe_rep, sharpness_var=120.0,
+        advisor_label=SurfaceType.SAFE_LAND, advisor_conf=0.95, cfg=cfg,
+    )
+    assert ok_v.verdict == "ALLOW_LAND" and ok_v.vetoed is False
+
+    # Sharpness helper returns higher score for checkerboard than flat frame
+    flat = np.full((32, 32, 3), 120, dtype=np.uint8)
+    cb = np.indices((32, 32)).sum(axis=0) % 2 * 255
+    assert compute_image_sharpness(cb.astype(np.uint8)) > compute_image_sharpness(flat)
+
+
+def test_flight_loop_hook_enforces_non_negotiable_veto():
+    rng = np.random.default_rng(1)
+    textured = np.clip(
+        np.full((36, 36, 3), (145, 138, 120), dtype=np.int16) + rng.integers(-10, 11, size=(36, 36, 3)),
+        0, 255,
+    ).astype(np.uint8)
+    depth = np.full((36, 36), 2.0, dtype=np.float32)
+    nir = np.full((36, 36), 0.62, dtype=np.float32)
+
+    # Advisor flags WATER (0.50) -> hook MUST veto flat land down to WATER (non-solid) + populate IGE
+    mod = SurfaceGuardModule(
+        home_xyz=(0.0, 0.0, 2.0),
+        cfg=GuardConfig(total_flight_time_s=100.0),
+        advisor_fn=lambda _rgb: (SurfaceType.WATER, 0.50),
+    )
+    dec, _ = mod.step(dt=0.1, drone_xyz=(2.0, 0.0, 2.0), capture_fn=lambda: (textured, depth, nir))
+    assert mod.last_veto is not None and mod.last_veto.vetoed is True
+    assert dec.hud.surface_type == SurfaceType.WATER
+    assert dec.hud.is_solid is False
+    assert mod.last_ige is not None and mod.last_ige.advisory_only is True
+
+    # Crashing advisor must fail-safe to UNKNOWN veto
+    mod_err = SurfaceGuardModule(
+        home_xyz=(0.0, 0.0, 2.0),
+        cfg=GuardConfig(total_flight_time_s=100.0),
+        advisor_fn=lambda _rgb: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    dec_err, _ = mod_err.step(dt=0.1, drone_xyz=(2.0, 0.0, 2.0), capture_fn=lambda: (textured, depth, nir))
+    assert mod_err.last_veto is not None and mod_err.last_veto.vetoed is True
+    assert dec_err.hud.surface_type == SurfaceType.UNKNOWN
+    assert dec_err.hud.is_solid is False

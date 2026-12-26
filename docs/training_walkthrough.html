@@ -1,0 +1,2367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DIDMI Surface Guard — Dataset &amp; Training Walkthrough</title>
+<style>
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-2: #f0f3f7;
+    --border: #d8dee6;
+    --border-strong: #b8c2cf;
+    --text: #161b22;
+    --muted: #57606a;
+    --accent: #0b57d0;
+    --accent-soft: #e8f0fe;
+    --ok: #137333;
+    --ok-soft: #e6f4ea;
+    --ok-border: #a8dab5;
+    --warn: #b06000;
+    --warn-soft: #fef7e0;
+    --warn-border: #f5cf86;
+    --bad: #c5221f;
+    --bad-soft: #fce8e6;
+    --bad-border: #f2a9a7;
+    --sa: #5b3cc4;
+    --sa-soft: #f0ecfc;
+    --sa-border: #cbc0f2;
+    --code-bg: #11161d;
+    --code-fg: #e6edf3;
+    --code-border: #252d38;
+    --radius: 10px;
+    --shadow: 0 1px 2px rgba(22, 27, 34, 0.05), 0 4px 14px rgba(22, 27, 34, 0.04);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15px;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    min-height: 100vh;
+    max-width: 1460px;
+    margin: 0 auto;
+  }
+
+  /* Sidebar */
+  aside.sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 24px 18px 32px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #0b57d0 0%, #1a73e8 60%, #137333 100%);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-weight: 700;
+    font-size: 15px;
+    line-height: 1.2;
+  }
+
+  .brand-sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .progress-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    margin-bottom: 18px;
+  }
+
+  .progress-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+
+  .progress-track {
+    height: 8px;
+    background: #dfe5ec;
+    border-radius: 99px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+    transition: width 0.25s ease;
+  }
+
+  .progress-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .link-btn {
+    border: none;
+    background: none;
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0;
+  }
+  .link-btn:hover { text-decoration: underline; }
+
+  nav.toc {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .toc-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 12px 8px 4px;
+  }
+
+  nav.toc a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    text-decoration: none;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  nav.toc a:hover {
+    background: var(--surface-2);
+    color: var(--accent);
+  }
+
+  nav.toc a.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .step-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: inline-grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  nav.toc a.active .step-num {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .sidebar-footer {
+    margin-top: 22px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Main content */
+  main {
+    padding: 28px 38px 64px;
+    max-width: 1080px;
+    width: 100%;
+  }
+
+  header.hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 28px 30px;
+    box-shadow: var(--shadow);
+    margin-bottom: 24px;
+  }
+
+  .hero-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 4px 10px;
+    border-radius: 99px;
+    margin-bottom: 12px;
+  }
+
+  header.hero h1 {
+    margin: 0 0 10px;
+    font-size: 28px;
+    line-height: 1.22;
+    letter-spacing: -0.02em;
+  }
+
+  header.hero p.lead {
+    margin: 0 0 18px;
+    color: var(--muted);
+    font-size: 15.5px;
+    max-width: 78ch;
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .kpi {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+  }
+
+  .kpi-val {
+    font-size: 21px;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+
+  .kpi-lbl {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  /* Step cards */
+  section.step {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 26px 28px;
+    margin-bottom: 22px;
+    box-shadow: var(--shadow);
+    scroll-margin-top: 20px;
+  }
+
+  .step-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+  }
+
+  .step-tag {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    margin-bottom: 3px;
+  }
+
+  .step-header h2 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+  }
+
+  .step-eta {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    border-radius: 99px;
+    white-space: nowrap;
+  }
+
+  h3 {
+    margin: 20px 0 8px;
+    font-size: 16px;
+    line-height: 1.3;
+  }
+
+  p { margin: 0 0 12px; }
+  ul, ol { margin: 0 0 14px; padding-left: 22px; }
+  li { margin-bottom: 5px; }
+
+  :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.89em;
+    background: var(--surface-2);
+    border: 1px solid #e1e6ec;
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+
+  pre code {
+    font-family: inherit;
+    font-size: inherit;
+    background: transparent;
+    border: none;
+    padding: 0;
+    border-radius: 0;
+    color: inherit;
+  }
+
+  /* Callouts */
+  .callout {
+    border-radius: var(--radius);
+    padding: 13px 16px;
+    margin: 14px 0;
+    border: 1px solid;
+    font-size: 14px;
+  }
+
+  .callout strong.c-title {
+    display: block;
+    margin-bottom: 3px;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .callout.info { background: var(--accent-soft); border-color: #bfd4fa; color: #0a3c8f; }
+  .callout.ok { background: var(--ok-soft); border-color: var(--ok-border); color: #0f5223; }
+  .callout.warn { background: var(--warn-soft); border-color: var(--warn-border); color: #7a4100; }
+  .callout.bad { background: var(--bad-soft); border-color: var(--bad-border); color: #8c1715; }
+
+  .callout code {
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(0, 0, 0, 0.1);
+    color: inherit;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    border: 1px solid transparent;
+  }
+  .badge.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+  .badge.sa { background: var(--sa-soft); color: var(--sa); border-color: var(--sa-border); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+  .badge.bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-border); }
+  .badge.neutral { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 12px 0 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    background: var(--surface);
+  }
+
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  tr:last-child td { border-bottom: none; }
+
+  th {
+    background: var(--surface-2);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* Filter bar */
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0 10px;
+  }
+
+  .filter-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    padding: 5px 12px;
+    border-radius: 99px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .filter-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .filter-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* Code blocks */
+  .code-block {
+    margin: 12px 0 16px;
+    border-radius: var(--radius);
+    overflow: hidden;
+    border: 1px solid var(--code-border);
+    background: var(--code-bg);
+  }
+
+  .code-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 7px 12px;
+    background: #1a212c;
+    border-bottom: 1px solid var(--code-border);
+    color: #9ba7b4;
+    font-size: 12px;
+    font-family: var(--font-mono);
+  }
+
+  .copy-btn {
+    border: 1px solid #384454;
+    background: #222b38;
+    color: #e6edf3;
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .copy-btn:hover { background: #2f3b4d; }
+  .copy-btn.copied { background: var(--ok); border-color: var(--ok); color: #fff; }
+
+  pre {
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    color: var(--code-fg);
+    font-family: var(--font-mono);
+    font-size: 12.8px;
+    line-height: 1.5;
+  }
+
+  /* Checklist */
+  .checklist {
+    list-style: none;
+    padding: 0;
+    margin: 14px 0 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: #fafbfc;
+    overflow: hidden;
+  }
+
+  .checklist li {
+    margin: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .checklist li:last-child { border-bottom: none; }
+
+  .checklist label {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    cursor: pointer;
+    font-size: 14px;
+  }
+
+  .checklist input[type="checkbox"] {
+    margin-top: 3px;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--ok);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .checklist label.done span {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+
+  /* Mini bars for starter class counts */
+  .bar-cell {
+    min-width: 130px;
+  }
+  .bar-track {
+    height: 10px;
+    background: var(--surface-2);
+    border-radius: 99px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .bar-fill { height: 100%; background: var(--accent); border-radius: 99px; }
+  .bar-fill.low { background: var(--warn); }
+
+  /* Two-column cards */
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin: 12px 0;
+  }
+
+  .mini-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    background: #fbfcfd;
+  }
+
+  .mini-card h4 {
+    margin: 0 0 6px;
+    font-size: 14.5px;
+  }
+
+  /* Pipeline diagram */
+  .diagram-box {
+    margin: 16px 0;
+    padding: 16px;
+    background: #fbfcfd;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-x: auto;
+  }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-top: 12px;
+  }
+
+  .tab-btn {
+    border: 1px solid transparent;
+    border-bottom: none;
+    background: none;
+    padding: 8px 14px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    border-radius: 8px 8px 0 0;
+    margin-bottom: -1px;
+  }
+
+  .tab-btn.active {
+    background: var(--surface);
+    color: var(--accent);
+    border-color: var(--border);
+    border-bottom-color: var(--surface);
+  }
+
+  .tab-panel { display: none; padding-top: 12px; }
+  .tab-panel.active { display: block; }
+
+  /* Mobile */
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; }
+    aside.sidebar {
+      position: static;
+      height: auto;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
+    main { padding: 18px 16px 48px; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+  }
+
+  @media print {
+    aside.sidebar, .copy-btn, .filter-bar, .tabs { display: none !important; }
+    .tab-panel { display: block !important; }
+    .layout { display: block; }
+    main { padding: 0; max-width: none; }
+    section.step, header.hero { box-shadow: none; break-inside: avoid; }
+    .code-block { border-color: #999; }
+    pre { white-space: pre-wrap; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <!-- Sticky Navigation Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">SG</div>
+      <div>
+        <div class="brand-title">DIDMI Surface Guard</div>
+        <div class="brand-sub">Training &amp; Git Walkthrough</div>
+      </div>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-top">
+        <span>Checklist Progress</span>
+        <span id="progress-label">0 / 0</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      <div class="progress-actions">
+        <span>Saved locally in browser</span>
+        <button class="link-btn" id="reset-progress" type="button">Reset</button>
+      </div>
+    </div>
+
+    <nav class="toc" aria-label="Walkthrough steps">
+      <div class="toc-label">Pipeline Overview</div>
+      <a href="#overview"><span class="step-num">★</span> Architecture &amp; Snapshot</a>
+
+      <div class="toc-label">Step-by-Step Guide</div>
+      <a href="#step-0"><span class="step-num">0</span> Pre-Flight &amp; Audit Fixes</a>
+      <a href="#step-1"><span class="step-num">1</span> Curated Dataset Inventory</a>
+      <a href="#step-2"><span class="step-num">2</span> Class Mapping &amp; Data Prep</a>
+      <a href="#step-3"><span class="step-num">3</span> Clean Git Repo Setup</a>
+      <a href="#step-4"><span class="step-num">4</span> Host Data on Hugging Face</a>
+      <a href="#step-5"><span class="step-num">5</span> Train on Colab / Kaggle</a>
+      <a href="#step-6"><span class="step-num">6</span> Export, LittleBit &amp; Check</a>
+      <a href="#step-7"><span class="step-num">7</span> Ripple Physics, Veto &amp; HUD</a>
+      <a href="#step-8"><span class="step-num">8</span> Push to Git &amp; Share</a>
+      <a href="#step-9"><span class="step-num">9</span> Open-Source LLM / VLM Plan</a>
+
+      <div class="toc-label">Reference</div>
+      <a href="#tools"><span class="step-num">+</span> Free Tools Comparison</a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div><strong>Audit date:</strong> 2026-12-24</div>
+      <div><strong>Source:</strong> <code>G:\office\Moozz\DIDMI\data\raw</code></div>
+      <div><strong>Free space on G::</strong> 552.81 GiB</div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main>
+
+    <!-- HERO -->
+    <header class="hero" id="overview">
+      <div class="hero-kicker">End-to-End Engineering Workbook</div>
+      <h1>DIDMI Surface Guard — Dataset Curation, Training &amp; Git Guide</h1>
+      <p class="lead">
+        A single-file, offline walkthrough covering every dataset currently inside <code>G:\office\Moozz\DIDMI\data\raw</code>,
+        verified commercial licensing boundaries, exact code to train on <strong>Google Colab</strong> or <strong>Kaggle</strong>
+        using <strong>Hugging Face</strong>, ONNX export for edge deployment (<strong>Raspberry Pi + HAT</strong>),
+        and how to push a clean, shareable repository to Git without leaking datasets, weights, or non-commercial data.
+      </p>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-val">32.94 GiB</div>
+          <div class="kpi-lbl">Verified on disk in <code>data/raw/</code> (incl. <code>IMG/</code>)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">206 imgs</div>
+          <div class="kpi-lbl">Unique 7-class starter set (10 dupes skipped)</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">13,269+</div>
+          <div class="kpi-lbl">Commercial-OK UAV/Sim frames</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">6.07 GiB</div>
+          <div class="kpi-lbl">Quarantined NC-only (<code>UAVid-2020</code>)</div>
+        </div>
+      </div>
+
+      <!-- Visual End-to-End Pipeline -->
+      <div class="diagram-box" aria-label="End-to-end training and deployment pipeline">
+        <svg viewBox="0 0 920 112" width="100%" height="112" role="img" aria-label="Pipeline diagram from data curation to flight integration">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"></path>
+            </marker>
+          </defs>
+          <!-- Nodes -->
+          <rect x="6" y="18" width="136" height="72" rx="10" fill="#e8f0fe" stroke="#8ab4f8"/>
+          <text x="74" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#0a3c8f">1. Local Data</text>
+          <text x="74" y="63" text-anchor="middle" font-size="10.5" fill="#174ea6">License audit +</text>
+          <text x="74" y="77" text-anchor="middle" font-size="10.5" fill="#174ea6">fix SOLID_BRANCH</text>
+
+          <line x1="142" y1="54" x2="162" y2="54" stroke="#57606a" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="166" y="18" width="136" height="72" rx="10" fill="#f0ecfc" stroke="#b9a9ed"/>
+          <text x="234" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#462b9e">2. HF Dataset</text>
+          <text x="234" y="63" text-anchor="middle" font-size="10.5" fill="#5b3cc4">Private repo +</text>
+          <text x="234" y="77" text-anchor="middle" font-size="10.5" fill="#5b3cc4">public mirrors</text>
+
+          <line x1="302" y1="54" x2="322" y2="54" stroke="#57606a" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="326" y="18" width="136" height="72" rx="10" fill="#fef7e0" stroke="#f0c36d"/>
+          <text x="394" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#7a4100">3. Colab / Kaggle</text>
+          <text x="394" y="63" text-anchor="middle" font-size="10.5" fill="#945000">T4 GPU train +</text>
+          <text x="394" y="77" text-anchor="middle" font-size="10.5" fill="#945000">sequence split</text>
+
+          <line x1="462" y1="54" x2="482" y2="54" stroke="#57606a" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="486" y="18" width="136" height="72" rx="10" fill="#e6f4ea" stroke="#81c995"/>
+          <text x="554" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#0f5223">4. Export ONNX</text>
+          <text x="554" y="63" text-anchor="middle" font-size="10.5" fill="#137333">Opset 17 + INT8</text>
+          <text x="554" y="77" text-anchor="middle" font-size="10.5" fill="#137333">HF Model / Release</text>
+
+          <line x1="622" y1="54" x2="642" y2="54" stroke="#57606a" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="646" y="18" width="124" height="72" rx="10" fill="#f0f3f7" stroke="#b8c2cf"/>
+          <text x="708" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#161b22">5. Git Repo</text>
+          <text x="708" y="63" text-anchor="middle" font-size="10.5" fill="#57606a">Code + notebooks</text>
+          <text x="708" y="77" text-anchor="middle" font-size="10.5" fill="#57606a">(NO data/weights)</text>
+
+          <line x1="770" y1="54" x2="790" y2="54" stroke="#57606a" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <rect x="794" y="18" width="120" height="72" rx="10" fill="#fce8e6" stroke="#f2a9a7"/>
+          <text x="854" y="45" text-anchor="middle" font-size="12" font-weight="700" fill="#8c1715">6. Safety Gate</text>
+          <text x="854" y="63" text-anchor="middle" font-size="10.5" fill="#c5221f">RGB + Depth veto</text>
+          <text x="854" y="77" text-anchor="middle" font-size="10.5" fill="#c5221f">HOLD/ABORT def.</text>
+        </svg>
+      </div>
+
+      <div class="callout bad">
+        <strong class="c-title">Flight Safety Rule (Non-Negotiable)</strong>
+        An RGB classifier alone <strong>cannot</strong> clear a drone landing zone. Treat the trained neural model as an
+        <strong>advisory / veto input</strong> fused with depth/rangefinder flatness, porosity, slope checks, and watchdog timers inside
+        <code>didmi-surface-guard/</code>. Default to <code>HOLD / ABORT / UNKNOWN</code> on boot, low confidence, stale frames, or exceptions.
+        Test ladder: <strong>Offline replay &rarr; Simulation (MuJoCo/PyBullet) &rarr; Props-off bench &rarr; Tethered/controlled flight</strong>.
+      </div>
+    </header>
+
+    <!-- STEP 0 -->
+    <section class="step" id="step-0">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 0 &bull; Pre-Flight Findings</div>
+          <h2>Fix 3 Real Issues Caught During Disk Audit</h2>
+        </div>
+        <span class="step-eta">~5 min</span>
+      </div>
+
+      <p>Direct inspection of <code>G:\office\Moozz\DIDMI</code> and <code>G:\office\Moozz\DIDMI surface gaurd landing</code> found three concrete issues you should fix <strong>before</strong> uploading data or pushing to Git:</p>
+
+      <div class="callout ok">
+        <strong class="c-title">Issue 1 &mdash; Resolved: 22 Unique <code>SOLID_BRANCH</code> Images (206 Total Curated)</strong>
+        User visual check confirmed the 10 extra files in <code>didmi-surface-guard-curated.zip</code> / top-level <code>data/raw/SOLID_BRANCH/</code>
+        (<code>001, 005, 006, 007, 009, 010, 014, 018, 024, 027.jpg</code>) are cropped repeats of existing images.
+        Keep the clean <strong>22 unique <code>SOLID_BRANCH</code></strong> files inside <code>didmi_surface_guard_curated/</code> (<strong>206 total unique images</strong>) and skip rows missing on disk when reading <code>manifest.csv</code> (Step 5 Cell 2 already skips missing paths!).
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">Issue 2 &mdash; Resolved: Canonical Standalone Module Folder Locked</strong>
+        <strong><code>G:\office\Moozz\DIDMI surface gaurd landing\didmi-surface-guard\</code></strong> is the active standalone module repo (with the new <code>water_physics.py</code> ripple/IGE/veto gate, per-1% rescan, and pilot-pickup warnings).
+        <code>G:\office\Moozz\DIDMI\</code> remains the full-fledged parent drone interference system that will link this module later via Git submodule.
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">Issue 3 &mdash; Resolved: Git <code>safe.directory</code> Registered</strong>
+        Both <code>G:/office/Moozz/DIDMI</code> and <code>G:/office/Moozz/DIDMI surface gaurd landing/didmi-surface-guard</code> are registered globally in Git <code>safe.directory</code>.
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>PowerShell — Verify clean 206-image starter counts &amp; safe.directory</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code># 1. Confirm clean unique counts in didmi_surface_guard_curated (expect 206 total jpgs)
+$dst = "G:\office\Moozz\DIDMI\data\raw\didmi_surface_guard_curated"
+Get-ChildItem -LiteralPath $dst -Directory | ForEach-Object {
+  "{0,-15} {1}" -f $_.Name, (Get-ChildItem -LiteralPath $_.FullName -File -Filter *.jpg).Count
+}
+
+# 2. Confirm Git safe.directory entries (already applied on this PC)
+git config --global --get-all safe.directory | Select-String "DIDMI"</code></pre>
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s0-1"><span>Kept the 22 unique <code>SOLID_BRANCH</code> JPEGs (206 total unique starter images; 10 cropped duplicates skipped)</span></label></li>
+        <li><label><input type="checkbox" data-check="s0-2"><span>Verified Git <code>safe.directory</code> covers both <code>DIDMI</code> and <code>DIDMI surface gaurd landing/didmi-surface-guard</code></span></label></li>
+        <li><label><input type="checkbox" data-check="s0-3"><span>Working solely inside canonical standalone module <code>G:\office\Moozz\DIDMI surface gaurd landing\didmi-surface-guard\</code></span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 1 -->
+    <section class="step" id="step-1">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 1 &bull; Complete Curated Catalog</div>
+          <h2>Every Dataset in <code>data/raw/</code> &amp; Manual Add-Ons</h2>
+        </div>
+        <span class="step-eta">Reference</span>
+      </div>
+
+      <p>Use the filter pills below to separate <strong>commercial-safe</strong> sets from <strong>ShareAlike</strong>, <strong>needs tile audit</strong>, and <strong>non-commercial research only</strong>. Never mix red-tagged datasets into a commercial DIDMI training run.</p>
+
+      <div class="filter-bar" role="group" aria-label="Filter datasets by license">
+        <button class="filter-btn active" type="button" data-filter="all">All Datasets</button>
+        <button class="filter-btn" type="button" data-filter="commercial">Commercial OK (Permissive)</button>
+        <button class="filter-btn" type="button" data-filter="sa">ShareAlike (CC BY-SA)</button>
+        <button class="filter-btn" type="button" data-filter="verify">Verify Source Tiles</button>
+        <button class="filter-btn" type="button" data-filter="nc">Non-Commercial Only</button>
+        <button class="filter-btn" type="button" data-filter="manual">Not Downloaded Yet</button>
+      </div>
+
+      <div class="table-wrap">
+        <table id="dataset-table">
+          <thead>
+            <tr>
+              <th>Dataset &amp; Local Path</th>
+              <th>Status</th>
+              <th class="num">Size</th>
+              <th>Contents &amp; Verified Schema</th>
+              <th>License &amp; Commercial Fit</th>
+              <th>Best Role in DIDMI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-cat="commercial sa">
+              <td><strong>DIDMI Starter (Curated Wikimedia)</strong><br><code>data/raw/didmi-surface-guard-curated.zip</code><br><small style="color:var(--muted)">HF: upload private</small></td>
+              <td><span class="badge ok">On Disk</span></td>
+              <td class="num">21.71 MB</td>
+              <td><strong>206 unique RGB JPEGs</strong> across exact 7 classes (max side &le;640 px) + <code>manifest.csv</code> (with 80/20 <code>split</code> column, SHA-256, author, URL) + <code>ATTRIBUTION.md</code>. <em>71 permissive + 135 CC BY-SA.</em></td>
+              <td><span class="badge sa">Mixed: 71 Perm. / 135 SA</span><br><small>Filter <code>license_tier=="permissive"</code> to drop SA. Keep attribution ledger.</small></td>
+              <td>Fast CPU/Colab smoke-test baseline &amp; rare-class seed (<code>GLASS_GLARE</code>, <code>SINKHOLE</code>, <code>SOLID_BRANCH</code>).</td>
+            </tr>
+            <tr data-cat="verify">
+              <td><strong>Custom Solid-Area &amp; UAV Set (<code>IMG/</code>)</strong><br><code>data/raw/IMG/</code><br><small style="color:var(--muted)">Unlabeled &bull; 0 duplicates &bull; add to manifest</small></td>
+              <td><span class="badge warn">On Disk (Raw)</span></td>
+              <td class="num">512.43 MB</td>
+              <td><strong>188 full-HD images</strong> (no masks yet):<br>&bull; <strong>97 PNG</strong> (<code>00..990.png</code>, 1920&times;1080 <code>RGBA</code>) &mdash; synthetic nadir park, flat grass, paved plaza, roads, landing markers, trees, shoreline water.<br>&bull; <strong>91 JPG</strong> (1920&times;1088 <code>RGB</code>) &mdash; real UAV footage in 3 sequences: <code>frame&lt;num&gt;.jpg</code> (76), <code>frame_2_*.jpg</code> (8), <code>frame_3_*.jpg</code> (7).</td>
+              <td><span class="badge warn">Log Provenance</span><br><small>Confirm source/license (own capture / sim / Kaggle) before commercial shipping.</small></td>
+              <td>High-value <strong>solid flat-area</strong> tiles (grass, concrete, paved paths, roads) + oblique/nadir roof &amp; tree negatives. <strong>Must crop/label &amp; convert PNG RGBA&rarr;RGB!</strong></td>
+            </tr>
+            <tr data-cat="commercial">
+              <td><strong>FloodNet v1.0 (EarthVision 2021)</strong><br><code>data/raw/commercial/floodnet/floodnet.zip</code><br><small style="color:var(--muted)">HF: <code>torchgeo/floodnet</code></small></td>
+              <td><span class="badge ok">On Disk</span></td>
+              <td class="num">11.95 GiB</td>
+              <td><strong>2,742 zip files</strong>: 796 Train/Labeled, 1,047 Train/Unlabeled, 450 Val, 448 Test + <code>class_mapping.csv</code>.<br><small>10 seg classes: Background, Building-flooded/dry, Road-flooded/dry, Water, Tree, Vehicle, Pool, Grass.</small></td>
+              <td><span class="badge ok">CDLA-Permissive-1.0</span><br><small>Commercial OK (cite paper).</small></td>
+              <td>High-res real UAV nadir/oblique segmentation for <code>WATER</code>, flooded roads (<code>MUD_SWAMP</code> proxy), <code>SAFE_LAND</code>, trees.</td>
+            </tr>
+            <tr data-cat="commercial">
+              <td><strong>TartanAir V2 — TerrainBlending</strong><br><code>data/raw/commercial/tartanair_v2/TerrainBlending/Data_easy/</code><br><small style="color:var(--muted)">HF: <code>theairlabcmu/tartanair2</code></small></td>
+              <td><span class="badge ok">On Disk</span></td>
+              <td class="num">5.13 GiB</td>
+              <td><strong>7,238 aligned bottom-camera frames</strong> (<code>lcam_bottom</code>):<br>RGB zip (3.64 GiB) + Depth zip (1.46 GiB) + Seg zip (35.9 MB). Split by trajectory (e.g. <code>P000</code>+).</td>
+              <td><span class="badge ok">CC BY 4.0 / MIT</span><br><small>Commercial OK with attribution.</small></td>
+              <td>Best dataset for <strong>downward RGB + Depth fusion</strong>, slope/roughness ground truth, and sequence-grouped validation.</td>
+            </tr>
+            <tr data-cat="sa">
+              <td><strong>AeroScapes</strong><br><code>data/raw/commercial/aeroscapes/</code><br><small style="color:var(--muted)">HF: <code>dronefreak/Aeroscapes</code></small></td>
+              <td><span class="badge ok">On Disk</span></td>
+              <td class="num">0.74 GiB</td>
+              <td><strong>3,269 real UAV pairs</strong> (2,621 train + 648 val), masks, color masks, <code>id2label.json</code>, YOLO <code>data.yaml</code> ready.<br><small>12 classes: Background, Person, Bike, Car, Drone, Boat, Animal, Obstacle, Construction, Vegetation, Road, Sky.</small></td>
+              <td><span class="badge sa">CC BY-SA 4.0</span><br><small>Commercial OK; attribution + SA on dataset derivatives.</small></td>
+              <td>Fastest real-UAV semantic segmentation fine-tune (<code>yolo semantic</code> or U-Net). Ideal Colab quick win.</td>
+            </tr>
+            <tr data-cat="verify">
+              <td><strong>OpenEarthMap (w/o xBD)</strong><br><code>data/raw/verify_source_license/OpenEarthMap.zip</code><br><small style="color:var(--muted)">Zenodo 7223446</small></td>
+              <td><span class="badge warn">Verify First</span></td>
+              <td class="num">8.47 GiB</td>
+              <td><strong>7,343 files</strong> across global regions (<code>train.txt</code>, <code>val.txt</code>, <code>test.txt</code>, <code>readme.txt</code>). <em>Note: xBD RGB tiles are NOT included inside this zip.</em></td>
+              <td><span class="badge warn">Mixed upstream sources</span><br><small>Zenodo says CC BY 4.0; audit per-region source tile licenses before shipping.</small></td>
+              <td>Optional top-down orthophoto pretraining for broad land-cover diversity (buildings, road, tree, water, bare land).</td>
+            </tr>
+            <tr data-cat="nc">
+              <td><strong>UAVid-2020</strong><br><code>data/raw/non_commercial_research_only/UAVid-2020/</code><br><small style="color:var(--muted)">HF: <code>dronefreak/UAVid-2020</code></small></td>
+              <td><span class="badge bad">Quarantined</span></td>
+              <td class="num">6.07 GiB</td>
+              <td><strong>1,271 repo files</strong>, 8 classes (Clutter, Building, Road, Static/Moving Car, Tree, Vegetation, Human), <code>data.yaml</code>.</td>
+              <td><span class="badge bad">CC BY-NC-SA 4.0</span><br><small><strong>NO commercial use.</strong> Internal R&amp;D/benchmarking only.</small></td>
+              <td>Keep strictly off commercial weights. Useful only as an academic benchmark comparison.</td>
+            </tr>
+            <tr data-cat="commercial manual">
+              <td><strong>Drone Safe Landing Seg.</strong><br><code>Kaggle: alihanozturk</code><br><small style="color:var(--muted)">Target: <code>commercial/drone_safe_landing/</code></small></td>
+              <td><span class="badge neutral">Manual Fetch</span></td>
+              <td class="num">Kaggle</td>
+              <td>Purpose-built drone safe-landing segmentation dataset. Requires Kaggle login / API key (<code>kaggle.json</code>).</td>
+              <td><span class="badge ok">CC BY 4.0</span><br><small>Commercial OK with attribution.</small></td>
+              <td>High-value addition — pull directly inside a <strong>Kaggle Notebook</strong> to avoid local download.</td>
+            </tr>
+            <tr data-cat="commercial manual">
+              <td><strong>TartanAir V2 Extra Envs</strong><br><code>download_datasets.ps1 -Set tartanair-extra</code></td>
+              <td><span class="badge neutral">Optional Fetch</span></td>
+              <td class="num">9.7–66 GB</td>
+              <td>Optional heavier <code>lcam_bottom</code> envs: <code>Ocean</code> (9.7 GB), <code>SeasonalForestSpring</code> (14.8 GB), <code>GreatMarsh</code> (66.4 GB).</td>
+              <td><span class="badge ok">CC BY 4.0 / MIT</span><br><small>Commercial OK with attribution.</small></td>
+              <td>Directly closes <code>WATER</code>, <code>LOOSE_CANOPY</code>, <code>SOLID_BRANCH</code>, and <code>MUD_SWAMP</code> gaps with exact Depth!</td>
+            </tr>
+            <tr data-cat="verify manual">
+              <td><strong>Roboflow Universe</strong><br><code>universe.roboflow.com</code></td>
+              <td><span class="badge neutral">Manual Fetch</span></td>
+              <td class="num">Varies</td>
+              <td>Search targeted nadir hazards: solar/glass glare, sinkholes, mud, fallen branches. <em>Check workspace privacy before uploading proprietary drone photos.</em></td>
+              <td><span class="badge warn">Per-project badge</span><br><small>Export only CC0 / CC BY 4.0 / MIT projects.</small></td>
+              <td>Targeted top-up for rare classes (<code>GLASS_GLARE</code>, <code>SINKHOLE</code>).</td>
+            </tr>
+            <tr data-cat="nc manual">
+              <td><strong>Other Academic UAV Sets</strong><br><small>UAVScenes, Mid-Air, Semantic Drone (TU Graz), Swiss Drone &amp; Okutama</small></td>
+              <td><span class="badge bad">Skip for Prod</span></td>
+              <td class="num">Varies</td>
+              <td>Various research-only portals/drives; TU Graz prohibits redistribution.</td>
+              <td><span class="badge bad">NC / No-Redist</span><br><small><code>CC BY-NC-SA 3.0/4.0</code> — do NOT ship or upload to HF.</small></td>
+              <td>Research-only comparisons. Do not mix into production checkpoints.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Starter Set Detailed Breakdown (<code>didmi_surface_guard_curated/</code>, 206 unique images)</h3>
+      <p>The 10 extra <code>SOLID_BRANCH</code> files in the zip/top-level folder were confirmed as cropped repeats and excluded, leaving <strong>206 clean unique images</strong>. Two classes (<code>GLASS_GLARE</code>, <code>LOOSE_CANOPY</code>) remain smaller after QC — top them up with simulation/own captures.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Class (<code>SurfaceType</code>)</th>
+              <th class="num">Unique Count</th>
+              <th>Balance (target &ge;500+ for prod)</th>
+              <th>Top-Level Folder</th>
+              <th>Curated Folder</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>MUD_SWAMP</code></td><td class="num">41</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div></td><td class="num">41</td><td class="num">41</td><td><span class="badge ok">Starter OK</span></td></tr>
+            <tr><td><code>SAFE_LAND</code></td><td class="num">38</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:93%"></div></div></td><td class="num">38</td><td class="num">38</td><td><span class="badge ok">Starter OK</span></td></tr>
+            <tr><td><code>WATER</code></td><td class="num">33</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:80%"></div></div></td><td class="num">33</td><td class="num">33</td><td><span class="badge ok">Starter OK</span></td></tr>
+            <tr><td><code>SINKHOLE</code></td><td class="num">32</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width:78%"></div></div></td><td class="num">32</td><td class="num">32</td><td><span class="badge ok">Starter OK</span></td></tr>
+            <tr><td><code>SOLID_BRANCH</code></td><td class="num">22</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill low" style="width:54%"></div></div></td><td class="num">32 (10 dupes)</td><td class="num"><strong>22</strong></td><td><span class="badge ok">Deduped &mdash; OK</span></td></tr>
+            <tr><td><code>LOOSE_CANOPY</code></td><td class="num">22</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill low" style="width:54%"></div></div></td><td class="num">22</td><td class="num">22</td><td><span class="badge warn">Thin &mdash; augment</span></td></tr>
+            <tr><td><code>GLASS_GLARE</code></td><td class="num">18</td><td class="bar-cell"><div class="bar-track"><div class="bar-fill low" style="width:44%"></div></div></td><td class="num">18</td><td class="num">18</td><td><span class="badge bad">Very thin &mdash; top up</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:12.5px; color:var(--muted);">
+        <strong>Audited 206-image clean pack (<code>data/processed/didmi-surface-guard-starter-206.zip</code>, 20.83 MB):</strong>
+        0 corrupt, 0 SHA-256 duplicates, 206/206 RGB. Split: <strong>161 train / 45 val</strong> (seed 42).
+        License tiers: <strong>71 permissive</strong> (CC0 / Public domain / CC BY) + <strong>135 share-alike</strong> (CC BY-SA).
+      </p>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s1-1"><span>Confirmed commercial run uses <strong>only</strong> <code>commercial/</code> + verified subset of starter zip (no <code>UAVid-2020</code>)</span></label></li>
+        <li><label><input type="checkbox" data-check="s1-2"><span>Decided whether to include <code>CC BY-SA</code> data (AeroScapes + 142 starter imgs) or stay strictly permissive (FloodNet + TartanAir V2 + 74 permissive starter imgs + Kaggle <code>alihanozturk</code>)</span></label></li>
+        <li><label><input type="checkbox" data-check="s1-3"><span>Recorded source &amp; license provenance for <code>data/raw/IMG/</code> (97 synthetic PNGs + 91 real UAV JPGs) before mixing into commercial training</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 2 -->
+    <section class="step" id="step-2">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 2 &bull; Label Taxonomy</div>
+          <h2>Mapping External Datasets to <code>contracts.py</code> <code>SurfaceType</code></h2>
+        </div>
+        <span class="step-eta">~10 min</span>
+      </div>
+
+      <p>Your standalone module <code>didmi-surface-guard/contracts.py</code> defines <strong>9</strong> <code>SurfaceType</code> enum values.
+      <strong>7</strong> are learned visually from RGB/segmentation; <code>UNSAFE_ROUGH</code> and <code>UNKNOWN</code> are derived from depth slope/roughness and confidence/staleness gates.</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>DIDMI <code>SurfaceType</code></th>
+              <th>Perch Priority</th>
+              <th>FloodNet Mapping</th>
+              <th>AeroScapes Mapping</th>
+              <th>Action to Close Gap</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>SAFE_LAND</code></td>
+              <td><span class="badge ok">3 — Normal Land</span></td>
+              <td><code>Grass</code>, <code>Road-non-flooded</code> (only flat!)</td>
+              <td><code>Road</code> (empty, non-obstacle)</td>
+              <td>Validate flatness with depth (&le;10&deg; slope, low std) at runtime!</td>
+            </tr>
+            <tr>
+              <td><code>SOLID_BRANCH</code></td>
+              <td><span class="badge sa">2 — Emergency Perch</span></td>
+              <td><em>Not labeled</em></td>
+              <td><em>Not labeled</em></td>
+              <td>Real phone/drone close-ups + <code>SeasonalForestSpring</code> + MuJoCo renders + Stage 3 rigidity check.</td>
+            </tr>
+            <tr>
+              <td><code>UNSAFE_ROUGH</code></td>
+              <td><span class="badge warn">1 — Rough Fallback</span></td>
+              <td><code>Building-non-flooded</code> (exclude roof drop)</td>
+              <td><code>Construction</code>, <code>Obstacle</code></td>
+              <td>Handled primarily by depth roughness &amp; slope rules in <code>surface_detector.py</code>.</td>
+            </tr>
+            <tr>
+              <td><code>LOOSE_CANOPY</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><code>Tree</code> (porous crown)</td>
+              <td><code>Vegetation</code> (tall/soft)</td>
+              <td>Combine with TartanAir V2 depth porosity gap (&ge;0.40 m) &amp; propwash flutter.</td>
+            </tr>
+            <tr>
+              <td><code>WATER</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><code>Water</code>, <code>Pool</code></td>
+              <td><code>Boat</code> zone (context)</td>
+              <td>Add TartanAir V2 <code>Ocean</code> env + NIR/depth dropout checks.</td>
+            </tr>
+            <tr>
+              <td><code>GLASS_GLARE</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><em>Not labeled</em></td>
+              <td><em>Not labeled</em></td>
+              <td><strong>Biggest gap (only 18 imgs):</strong> collect real skylights/car roofs/solar panels + synthetic specular glare in sim.</td>
+            </tr>
+            <tr>
+              <td><code>MUD_SWAMP</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><code>Road-flooded</code>, <code>Building-flooded</code></td>
+              <td><em>Not labeled</em></td>
+              <td>Starter 41 imgs + FloodNet flooded zones + optional TartanAir <code>GreatMarsh</code>.</td>
+            </tr>
+            <tr>
+              <td><code>SINKHOLE</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><em>Not labeled</em></td>
+              <td><em>Not labeled</em></td>
+              <td>Starter 32 imgs + Roboflow CC-BY pits/craters + synthetic concave depth meshes in MuJoCo.</td>
+            </tr>
+            <tr>
+              <td><code>UNKNOWN</code></td>
+              <td><span class="badge bad">0 — REJECT</span></td>
+              <td><code>Background</code>, <code>Vehicle</code>, moving hazards</td>
+              <td><code>Background</code>, <code>Person</code>, <code>Car</code>, <code>Bike</code>, <code>Animal</code>, <code>Drone</code></td>
+              <td>Safety fallback when confidence &lt; threshold, frame stale, or model throws error.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <strong class="c-title">Preparing <code>data/raw/IMG/</code> (188 Unlabeled Solid-Area &amp; UAV Frames)</strong>
+        Do <strong>not</strong> drop whole 1920&times;1080/1088 frames straight into <code>SAFE_LAND/</code> &mdash; sample images contain mixed content:
+        flat grass/plazas/roads alongside <strong>trees, sloped tiled roofs, fences, lampposts, buildings, sky, and water edges</strong> (e.g., <code>600.png</code> has shoreline water; <code>frame_2_422.jpg</code> is mostly roof + grass/walkway; <code>frame1225.jpg</code> is an oblique horizon view).
+        <ul style="margin:6px 0 0;">
+          <li><strong>Convert PNGs <code>RGBA &rarr; RGB</code>:</strong> the 97 synthetic PNGs (<code>00..990.png</code>) have 4 channels; strip alpha before feeding into 3-channel CNNs.</li>
+          <li><strong>Split by sequence prefix:</strong> keep <code>synthetic_png</code>, <code>frame</code>, <code>frame_2</code>, and <code>frame_3</code> grouped separately so near-identical video frames never leak between train and val.</li>
+          <li><strong>Two ways to use them:</strong> (1) annotate full-frame polygons/masks in <strong>CVAT / Roboflow</strong> for Phase B segmentation (best!), or (2) slice into clean <code>384&times;384</code> tiles and sort pure solid flat tiles into <code>SAFE_LAND/</code>, canopy into <code>LOOSE_CANOPY/</code>, water corners into <code>WATER/</code>, and roof/sky/fence tiles out (or into <code>UNSAFE_ROUGH</code> / <code>UNKNOWN</code>).</li>
+        </ul>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Python — Prep data/raw/IMG/ (RGBA&rarr;RGB + sequence manifest + optional 384&times;384 tiles)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>import csv
+from pathlib import Path
+from PIL import Image
+
+src_dir = Path(r"G:\office\Moozz\DIDMI\data\raw\IMG")
+out_dir = Path(r"G:\office\Moozz\DIDMI\data\processed\img_tiles_384")
+TILE = 384          # Clean crop size before resizing to 224 (Model A) or 320 (Model B)
+SAVE_TILES = False  # Flip to True when ready to write cropped JPG tiles for sorting/labeling
+
+def seq_group(name: str) -&gt; str:
+    if name.lower().endswith(".png"):
+        return "img_synth_nadir_png"
+    if name.startswith("frame_2_"):
+        return "img_uav_seq2"
+    if name.startswith("frame_3_"):
+        return "img_uav_seq3"
+    return "img_uav_seq1"
+
+out_dir.mkdir(parents=True, exist_ok=True)
+rows = []
+for p in sorted(src_dir.iterdir()):
+    if p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+        continue
+    grp = seq_group(p.name)
+    with Image.open(p) as im:
+        rgb = im.convert("RGB")  # Handles 4-channel RGBA PNGs cleanly
+        w, h = rgb.size
+        n_tiles = 0
+        if SAVE_TILES:
+            grp_out = out_dir / grp
+            grp_out.mkdir(parents=True, exist_ok=True)
+            for y in range(0, h - TILE + 1, TILE):
+                for x in range(0, w - TILE + 1, TILE):
+                    rgb.crop((x, y, x + TILE, y + TILE)).save(
+                        grp_out / f"{p.stem}_x{x}_y{y}.jpg", quality=92
+                    )
+                    n_tiles += 1
+        rows.append([p.name, grp, im.mode, w, h, n_tiles])
+
+manifest_path = out_dir / "img_manifest.csv"
+with open(manifest_path, "w", newline="", encoding="utf-8") as f:
+    wr = csv.writer(f)
+    wr.writerow(["filename", "split_group", "orig_mode", "width", "height", "tiles_written"])
+    wr.writerows(rows)
+
+print(f"Indexed {len(rows)} files -&gt; {manifest_path} (SAVE_TILES={SAVE_TILES})")</code></pre>
+      </div>
+
+      <h3>Step-by-Step Training Data Preparation Pipeline (Run in Order)</h3>
+      <ol>
+        <li><strong>Stage A &mdash; Starter 7-Class Seed (<code>didmi_surface_guard_curated/</code>, 206 unique imgs):</strong> Keep deduplicated folder; do not re-add the 10 repeated <code>SOLID_BRANCH</code> crops. Use for fast pipeline validation (Model A).</li>
+        <li><strong>Stage B &mdash; Custom Solid-Area &amp; UAV Frames (<code>data/raw/IMG/</code>, 188 HD frames):</strong> Run the prep script above with <code>SAVE_TILES=True</code> to convert the 97 synthetic <code>RGBA</code> PNGs to <code>RGB</code>, group sequences (<code>img_synth_nadir_png</code>, <code>img_uav_seq1</code>, <code>img_uav_seq2</code>, <code>img_uav_seq3</code>), and sort pure flat tiles into <code>SAFE_LAND/</code>, canopy into <code>LOOSE_CANOPY/</code>, water corners into <code>WATER/</code>, and roof/sky/fence tiles out (or into <code>UNSAFE_ROUGH</code> / <code>UNKNOWN</code>).</li>
+        <li><strong>Stage C &mdash; AeroScapes Real UAV Segmentation (<code>commercial/aeroscapes/</code>, 3,269 pairs):</strong> Already YOLO-ready via <code>data.yaml</code> (2,621 train / 648 val). Ideal first real-UAV segmentation run.</li>
+        <li><strong>Stage D &mdash; FloodNet v1.0 (<code>commercial/floodnet/floodnet.zip</code>, 11.95 GiB):</strong> Extract on Colab/Kaggle SSD (not Git!). Map <code>Water</code>/<code>Pool</code> &rarr; <code>WATER</code>, <code>Road-flooded</code>/<code>Building-flooded</code> &rarr; <code>MUD_SWAMP</code>, <code>Tree</code> &rarr; <code>LOOSE_CANOPY</code>, flat <code>Grass</code>/<code>Road-non-flooded</code> &rarr; <code>SAFE_LAND</code>.</li>
+        <li><strong>Stage E &mdash; TartanAir V2 Bottom-Camera RGB+Depth+Seg (<code>commercial/tartanair_v2/</code>, 5.13 GiB):</strong> Extract aligned <code>image_lcam_bottom.zip</code>, <code>depth_lcam_bottom.zip</code>, and <code>seg_lcam_bottom.zip</code>. Use Depth to verify real slope/roughness/porosity ground truth!</li>
+        <li><strong>Stage F &mdash; Zero-Leakage Splits:</strong> Stratified random 80/20 is fine <em>only</em> for the independent Wikimedia starter images. For <code>IMG/</code>, FloodNet videos, and TartanAir V2 trajectories (<code>P000..P009</code>), <strong>ALWAYS split by sequence / flight / trajectory ID</strong> so consecutive frames never appear in both train and val!</li>
+        <li><strong>Stage G &mdash; Water-Ripple Calibration Clips (for <code>water_physics.py</code>):</strong> Record 10&ndash;20 short hover videos (fixed FPS, known <code>alt_agl_m</code> &amp; <code>meters_per_px</code>) over shallow trays/puddles of measured depth (e.g. 2 cm, 5 cm, 10 cm) vs deep water (&gt;50 cm) so you can tune <code>ripple_energy_thresh</code> and measure propwash Doppler offset.</li>
+      </ol>
+
+      <div class="callout info">
+        <strong class="c-title">Recommended Two-Stage Training Strategy (Fastest Path to Real Results)</strong>
+        <strong>Model A (Start here — 15 min on Colab T4):</strong> 7-class compact classifier (<code>MobileNetV3-Small</code>) trained on your curated starter set + cropped patches from FloodNet/AeroScapes/TartanAir V2. Validates your full pipeline (HF &rarr; Train &rarr; ONNX &rarr; Python runtime) end-to-end.<br>
+        <strong>Model B (Production v1):</strong> Lightweight semantic segmentation (<code>U-Net MobileNetV2</code> or <code>YOLO-sem</code>) at <code>256&times;256</code> or <code>320&times;320</code> so the drone finds a <em>safe patch coordinate</em> inside the frame instead of classifying the whole image as one label.
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s2-1"><span>Locked exact class index order (alphabetical <code>ImageFolder</code> order stored in <code>labels.json</code> next to the ONNX file — never hardcode indices blindly)</span></label></li>
+        <li><label><input type="checkbox" data-check="s2-2"><span>Converted <code>data/raw/IMG/</code> PNGs (<code>RGBA&rarr;RGB</code>), indexed by <code>split_group</code>, and separated pure solid-land crops from trees/roofs/water/sky</span></label></li>
+        <li><label><input type="checkbox" data-check="s2-3"><span>Planned top-up data for <code>GLASS_GLARE</code> (18 imgs), <code>LOOSE_CANOPY</code> (22 imgs), and <code>SOLID_BRANCH</code> (32 imgs) using simulation + own captures</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 3 -->
+    <section class="step" id="step-3">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 3 &bull; Repository Structure</div>
+          <h2>Create a Clean, Shareable Git Repo (Code Only!)</h2>
+        </div>
+        <span class="step-eta">~10 min</span>
+      </div>
+
+      <p>Keep <strong>code + notebooks + small manifests</strong> in Git, <strong>datasets</strong> on Hugging Face Hub, and <strong>model weights (<code>.pt</code>, <code>.onnx</code>, <code>.tflite</code>)</strong> on Hugging Face Model Hub or GitHub Releases. Never push 32 GB of raw images or binary weights to GitHub.</p>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Target layout for standalone repo: didmi-surface-guard/</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>didmi-surface-guard/
+├── .gitignore                 # Blocks data/, *.zip, *.pt, *.onnx, *.env, secrets
+├── README.md                  # Quickstart + dataset links + license notice
+├── pyproject.toml
+├── requirements.txt           # LEAN edge runtime deps (numpy, opencv-headless, onnxruntime)
+├── requirements-train.txt     # Cloud/Colab only (torch, torchvision, timm, datasets, scikit-learn)
+├── contracts.py               # Existing SurfaceType / TelemetryHUDData / GuardDecision
+├── surface_detector.py        # Existing 3-stage RGB+Depth+NIR heuristic + optional ONNX hook
+├── battery_rth_guard.py       # Existing per-1% battery &amp; RTH tracker
+├── flight_loop_hook.py        # Existing SurfaceGuardModule plug-in
+├── ui_hud.py                  # Existing operator HUD overlay
+├── demo_runner.py
+├── tests/
+│   └── test_module.py
+├── training/                  # &lt;-- Add from surface_guard/ + Step 5 scripts
+│   ├── collect_didmi_surface_data.py
+│   ├── download_datasets.ps1
+│   ├── prepare_splits.py      # Deterministic stratified / sequence-group split
+│   ├── train_classifier.py    # MobileNetV3-Small trainer + confusion matrix + labels.json
+│   ├── export_onnx.py         # Opsets 17 + ORT parity check + INT8 PTQ option
+│   └── notebooks/
+│       ├── colab_surface_guard_train.ipynb
+│       └── kaggle_surface_guard_train.ipynb
+└── docs/
+    ├── TRAINING_GUIDE.md
+    └── training_walkthrough.html   # This workbook!</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>.gitignore (mandatory before git init / first commit)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code># Secrets (never commit)
+.env
+**/.env
+*.pem
+*.key
+kaggle.json
+*token*
+
+# Datasets &amp; local caches
+data/
+datasets/
+*.zip
+*.tar.gz
+*.parquet
+*.h5
+.hf_cache/
+
+# Model weights (store in HF Model Hub or GitHub Releases)
+*.pt
+*.pth
+*.onnx
+*.tflite
+*.engine
+*.safetensors
+checkpoints/
+runs/
+
+# Python / OS / IDE
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>requirements-train.txt (keep separate from Raspberry Pi requirements.txt)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>torch>=2.2.0
+torchvision>=0.17.0
+timm>=1.0.0
+huggingface_hub>=0.25.0
+datasets>=3.0.0
+scikit-learn>=1.4.0
+matplotlib>=3.8.0
+onnx>=1.16.0
+onnxruntime>=1.18.0
+Pillow>=10.0.0</code></pre>
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s3-1"><span>Consolidated into one canonical <code>didmi-surface-guard/</code> directory and added the strict <code>.gitignore</code> above</span></label></li>
+        <li><label><input type="checkbox" data-check="s3-2"><span>Created <code>training/</code> folder and copied <code>collect_didmi_surface_data.py</code>, <code>download_datasets.ps1</code>, and <code>requirements-train.txt</code></span></label></li>
+        <li><label><input type="checkbox" data-check="s3-3"><span>Verified existing unit tests still pass: <code>pytest -v</code> inside <code>didmi-surface-guard/</code></span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 4 -->
+    <section class="step" id="step-4">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 4 &bull; Cloud Data Hosting</div>
+          <h2>Upload Curated Starter Data to a Private Hugging Face Repo</h2>
+        </div>
+        <span class="step-eta">~10 min</span>
+      </div>
+
+      <p>Don't waste hours uploading 18 GB of public datasets! Upload only your small <strong>21.7 MB curated starter folder</strong> (plus future proprietary DIDMI flight captures) to a <strong>private Hugging Face dataset repo</strong>. Colab and Kaggle will pull the giant public sets straight from their official Hugging Face mirrors in seconds.</p>
+
+      <div class="two-col">
+        <div class="mini-card">
+          <h4>Upload to YOUR Private HF Repo</h4>
+          <ul style="font-size:13.5px; margin:0;">
+            <li><code>didmi_surface_guard_curated/</code> (21.7 MB, 216 imgs after Step 0 fix)</li>
+            <li>Labeled crops/masks derived from <code>data/raw/IMG/</code> (188 HD frames, 512.4 MB raw &mdash; upload sorted crops or private raw zip if labeling in cloud)</li>
+            <li>Future real DIDMI drone frames + <code>metadata.jsonl</code></li>
+            <li>Exported ONNX weights &amp; <code>labels.json</code> (separate <strong>model</strong> repo)</li>
+          </ul>
+        </div>
+        <div class="mini-card">
+          <h4>Pull Directly in Colab / Kaggle (Zero Upload)</h4>
+          <ul style="font-size:13.5px; margin:0;">
+            <li><strong>AeroScapes</strong> (0.74 GiB, <code>CC BY-SA 4.0</code>): <code>dronefreak/Aeroscapes</code></li>
+            <li><strong>FloodNet</strong> (11.95 GiB, <code>CDLA-Permissive-1.0</code>): <code>torchgeo/floodnet</code></li>
+            <li><strong>TartanAir V2</strong> (5.13 GiB, <code>CC BY 4.0</code>): <code>theairlabcmu/tartanair2</code></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>PowerShell — Upload fixed starter dataset to private HF repo</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code># 1. Create a fine-grained HF Write token at https://huggingface.co/settings/tokens
+#    Pass via env var for THIS session only (never save in git!)
+$env:HF_TOKEN = "hf_YOUR_WRITE_TOKEN_HERE"
+
+# 2. Create private dataset repo &amp; upload (uses uv so global Python stays clean)
+uv run --no-project --with huggingface_hub python -c "
+import os
+from huggingface_hub import HfApi
+api = HfApi(token=os.environ['HF_TOKEN'])
+repo_id = 'YOUR_HF_USERNAME/didmi-surface-guard-starter'
+api.create_repo(repo_id=repo_id, repo_type='dataset', private=True, exist_ok=True)
+api.upload_folder(
+    repo_id=repo_id,
+    repo_type='dataset',
+    folder_path=r'G:\office\Moozz\DIDMI\data\raw\didmi_surface_guard_curated',
+    path_in_repo='.',
+)
+print('Uploaded cleanly to https://huggingface.co/datasets/' + repo_id)
+"</code></pre>
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">Permissive-Only Commercial Mode (Zero ShareAlike)</strong>
+        Want to guarantee zero <code>CC BY-SA</code> exposure? Filter <code>manifest.csv</code> in Python with
+        <code>row["license_tier"] == "permissive"</code> to keep only the 74 <code>CC0 / Public domain / CC BY</code> images, and pair them with
+        <strong>FloodNet</strong> (<code>CDLA-Permissive-1.0</code>), <strong>TartanAir V2</strong> (<code>CC BY 4.0</code>), and Kaggle's
+        <strong>Drone Safe Landing Seg.</strong> (<code>CC BY 4.0</code>).
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s4-1"><span>Created private HF dataset repo <code>&lt;user&gt;/didmi-surface-guard-starter</code> and uploaded all 216 images + <code>manifest.csv</code> + <code>ATTRIBUTION.md</code></span></label></li>
+        <li><label><input type="checkbox" data-check="s4-2"><span>Created private HF model repo <code>&lt;user&gt;/didmi-surface-guard-models</code> for versioned ONNX checkpoints</span></label></li>
+        <li><label><input type="checkbox" data-check="s4-3"><span>Saved <code>HF_TOKEN</code> in Colab Secrets / Kaggle Secrets (never hardcoded inside notebooks!)</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 5 -->
+    <section class="step" id="step-5">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 5 &bull; Cloud GPU Training</div>
+          <h2>Train Step-by-Step on Google Colab or Kaggle</h2>
+        </div>
+        <span class="step-eta">~20–40 min</span>
+      </div>
+
+      <p>Switch between the tabs below for your platform. Both use the exact same core logic, track <strong>false-safe hazard rate</strong> (the single most important drone safety metric!), and save <code>labels.json</code> alongside the model.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="colab">Google Colab (T4 GPU)</button>
+        <button class="tab-btn" type="button" data-tab="kaggle">Kaggle Notebooks (GPU + Safe Landing Set)</button>
+        <button class="tab-btn" type="button" data-tab="seg">Phase B: Semantic Segmentation (AeroScapes / FloodNet)</button>
+      </div>
+
+      <!-- COLAB TAB -->
+      <div class="tab-panel active" id="tab-colab">
+        <p><strong>Setup:</strong> Open <a href="https://colab.research.google.com" target="_blank" rel="noopener">colab.research.google.com</a> &rarr; <em>Runtime &rarr; Change runtime type &rarr; T4 GPU</em>. Click the <strong>key icon (Secrets)</strong> on the left and add <code>HF_TOKEN</code>.</p>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>Colab Cell 1 — Install minimal training packages</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre><code>!pip -q install torch torchvision timm huggingface_hub scikit-learn matplotlib onnx onnxruntime</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>Colab Cell 2 — Pull private starter dataset (optional: filter permissive-only)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre><code>from google.colab import userdata
+from huggingface_hub import snapshot_download
+from pathlib import Path
+import csv, shutil
+
+data_dir = Path(snapshot_download(
+    repo_id="YOUR_HF_USERNAME/didmi-surface-guard-starter",
+    repo_type="dataset",
+    token=userdata.get("HF_TOKEN"),
+    local_dir="/content/sg_raw",
+))
+
+# Optional commercial switch: True = drop CC BY-SA (keeps 74 permissive only)
+PERMISSIVE_ONLY = False
+clean_root = Path("/content/sg_clean")
+if clean_root.exists():
+    shutil.rmtree(clean_root)
+
+with open(data_dir / "manifest.csv", newline="", encoding="utf-8") as f:
+    rows = list(csv.DictReader(f))
+
+kept = 0
+for r in rows:
+    if PERMISSIVE_ONLY and r["license_tier"] != "permissive":
+        continue
+    src = data_dir / r["local_path"]
+    if not src.exists():
+        continue
+    dst = clean_root / r["class"] / src.name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    kept += 1
+
+print(f"Prepared {kept} images | PERMISSIVE_ONLY={PERMISSIVE_ONLY}")</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>Colab Cell 3 — Train MobileNetV3-Small + Save Best Val Checkpoint &amp; Safety Report</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre><code>import json, random, shutil
+from pathlib import Path
+import numpy as np
+import torch, timm
+from torch import nn
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
+from sklearn.metrics import classification_report, confusion_matrix
+
+SEED = 42
+random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+src_root = Path("/content/sg_clean")
+split_root = Path("/content/sg_split")
+if split_root.exists():
+    shutil.rmtree(split_root)
+
+# Stratified 80/20 split (NOTE: for real flight videos or TartanAir,
+# ALWAYS split by flight_id / trajectory P000, P001 — never random frame!)
+for cls_dir in sorted(p for p in src_root.iterdir() if p.is_dir()):
+    imgs = sorted(cls_dir.glob("*.jpg"))
+    random.shuffle(imgs)
+    cut = max(1, int(0.8 * len(imgs)))
+    for part, items in [("train", imgs[:cut]), ("val", imgs[cut:])]:
+        out = split_root / part / cls_dir.name
+        out.mkdir(parents=True, exist_ok=True)
+        for p in items:
+            shutil.copy2(p, out / p.name)
+
+MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+tf_train = transforms.Compose([
+    transforms.RandomResizedCrop(224, scale=(0.6, 1.0)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomVerticalFlip(),       # Valid for nadir downward drone cameras
+    transforms.ColorJitter(0.3, 0.25, 0.2, 0.05),
+    transforms.ToTensor(),
+    transforms.Normalize(MEAN, STD),
+])
+tf_val = transforms.Compose([
+    transforms.Resize(256),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize(MEAN, STD),
+])
+
+train_ds = datasets.ImageFolder(split_root / "train", tf_train)
+val_ds = datasets.ImageFolder(split_root / "val", tf_val)
+train_dl = DataLoader(train_ds, batch_size=32, shuffle=True, num_workers=2)
+val_dl = DataLoader(val_ds, batch_size=32, shuffle=False, num_workers=2)
+classes = train_ds.classes
+
+# Inverse-frequency class weights so thin classes (GLASS_GLARE, LOOSE_CANOPY) matter
+counts = torch.bincount(torch.tensor(train_ds.targets)).float()
+class_weights = (counts.sum() / (len(counts) * counts)).to(device)
+
+model = timm.create_model("mobilenetv3_small_100", pretrained=True, num_classes=len(classes)).to(device)
+opt = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-2)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=25)
+loss_fn = nn.CrossEntropyLoss(weight=class_weights)
+
+safe_idx = classes.index("SAFE_LAND")
+best_score = -1.0
+out_dir = Path("/content/artifacts"); out_dir.mkdir(exist_ok=True)
+
+for epoch in range(25):
+    model.train()
+    for x, y in train_dl:
+        x, y = x.to(device), y.to(device)
+        opt.zero_grad(); loss_fn(model(x), y).backward(); opt.step()
+    sched.step()
+
+    model.eval()
+    ys, ps = [], []
+    with torch.no_grad():
+        for x, y in val_dl:
+            preds = model(x.to(device)).argmax(1).cpu().numpy()
+            ys.extend(y.numpy()); ps.extend(preds)
+    ys, ps = np.array(ys), np.array(ps)
+    acc = float((ys == ps).mean())
+    hazards = ys != safe_idx
+    false_safe = int(((ps == safe_idx) &amp; hazards).sum())
+    false_safe_rate = false_safe / max(1, int(hazards.sum()))
+    # Prioritize LOW false-safe rate first, then accuracy
+    score = acc - 2.0 * false_safe_rate
+    if score &gt;= best_score:
+        best_score = score
+        torch.save(model.state_dict(), out_dir / "best_mobilenetv3_small.pt")
+    print(f"ep {epoch+1:02d} | val_acc={acc:.3f} | false_safe={false_safe}/{int(hazards.sum())} ({false_safe_rate:.1%})")
+
+# Reload best &amp; print final safety audit
+model.load_state_dict(torch.load(out_dir / "best_mobilenetv3_small.pt", map_location=device))
+model.eval()
+ys, ps = [], []
+with torch.no_grad():
+    for x, y in val_dl:
+        ys.extend(y.numpy()); ps.extend(model(x.to(device)).argmax(1).cpu().numpy())
+
+print("\n=== Classification Report ===")
+print(classification_report(ys, ps, target_names=classes, zero_division=0))
+print("=== Confusion Matrix (rows=true, cols=pred) ===")
+print(classes)
+print(confusion_matrix(ys, ps))
+
+meta = {
+    "arch": "mobilenetv3_small_100",
+    "img_size": 224,
+    "mean": MEAN,
+    "std": STD,
+    "classes": classes,
+    "permissive_only": PERMISSIVE_ONLY,
+    "seed": SEED,
+}
+(out_dir / "labels.json").write_text(json.dumps(meta, indent=2))
+print("Saved labels.json &amp; best checkpoint to", out_dir)</code></pre>
+        </div>
+      </div>
+
+      <!-- KAGGLE TAB -->
+      <div class="tab-panel" id="tab-kaggle">
+        <p><strong>Why Kaggle is awesome here:</strong> Free weekly GPU quota (~30 h/week) <em>plus</em> direct zero-upload mounting of <strong>Drone Safe Landing Segmentation</strong> (<code>alihanozturk</code>, verified <code>CC BY 4.0</code>). Keep your Kaggle notebook set to <strong>Private</strong> for commercial R&amp;D.</p>
+        <ol>
+          <li>Open <a href="https://www.kaggle.com/code" target="_blank" rel="noopener">kaggle.com/code</a> &rarr; <strong>New Notebook</strong>.</li>
+          <li>In the right panel: <em>Settings &rarr; Accelerator &rarr; GPU T4 x2</em> and enable <em>Internet</em>.</li>
+          <li>Click <strong>+ Add Input</strong> &rarr; search <code>Drone Safe Landing Segmentation alihanozturk</code> &rarr; add it.</li>
+          <li>Click <strong>Add-ons &rarr; Secrets</strong> &rarr; add <code>HF_TOKEN</code> so the notebook can pull your starter zip and push checkpoints back to your private HF model repo.</li>
+        </ol>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>Kaggle Cell — Inspect attached input + pull private HF starter</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre><code>!pip -q install timm huggingface_hub onnx onnxruntime
+from pathlib import Path
+from kaggle_secrets import UserSecretsClient
+from huggingface_hub import snapshot_download
+
+print("Mounted Kaggle inputs:", list(Path("/kaggle/input").iterdir()))
+
+hf_token = UserSecretsClient().get_secret("HF_TOKEN")
+starter_dir = Path(snapshot_download(
+    repo_id="YOUR_HF_USERNAME/didmi-surface-guard-starter",
+    repo_type="dataset",
+    token=hf_token,
+    local_dir="/kaggle/working/sg_raw",
+))
+print("Starter downloaded to:", starter_dir)
+# Then reuse Colab Cell 3, changing out_dir to Path("/kaggle/working/artifacts")</code></pre>
+        </div>
+      </div>
+
+      <!-- SEGMENTATION TAB -->
+      <div class="tab-panel" id="tab-seg">
+        <p><strong>Phase B (Real Safe-Spot Finder):</strong> Once Model A runs end-to-end, upgrade to pixel-wise semantic segmentation so Surface Guard locates <em>where</em> inside the camera view is flat and safe (not just one whole-image label). <code>AeroScapes</code> already ships with a ready-to-run Ultralytics <code>data.yaml</code>!</p>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>Colab / Kaggle — Fast AeroScapes Semantic Seg (320×320 for edge speed)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre><code>!pip -q install ultralytics huggingface_hub
+from huggingface_hub import snapshot_download
+
+aero_dir = snapshot_download(
+    repo_id="dronefreak/Aeroscapes",
+    repo_type="dataset",
+    local_dir="/content/aeroscapes",
+)
+# data.yaml already configures train (2,621), val (648), masks_dir, and 12 classes!
+# NOTE: AeroScapes is CC BY-SA 4.0 — keep attribution &amp; SA note in your model card.
+!yolo semantic train model=yolo26n-sem.pt data=/content/aeroscapes/data.yaml imgsz=320 epochs=40 batch=16</code></pre>
+        </div>
+
+        <div class="callout info">
+          <strong class="c-title">Training with TartanAir V2 Depth + RGB (True 3D Safety)</strong>
+          When training a multi-modal model on <code>theairlabcmu/tartanair2</code> (<code>TerrainBlending/Data_easy/*_lcam_bottom.zip</code>),
+          always split train/val by <strong>trajectory folder</strong> (e.g., <code>P000..P007</code> train, <code>P008..P009</code> val) — consecutive frames are nearly identical and random frame splits will wildly inflate validation accuracy.
+        </div>
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s5-1"><span>Trained baseline <code>mobilenetv3_small_100</code> on Colab or Kaggle GPU and recorded validation accuracy <strong>and false-safe hazard rate</strong></span></label></li>
+        <li><label><input type="checkbox" data-check="s5-2"><span>Inspected confusion matrix — checked whether <code>WATER</code>, <code>SINKHOLE</code>, <code>MUD_SWAMP</code>, <code>GLASS_GLARE</code>, or <code>LOOSE_CANOPY</code> ever misclassify as <code>SAFE_LAND</code></span></label></li>
+        <li><label><input type="checkbox" data-check="s5-3"><span>Saved trained notebook into <code>training/notebooks/</code> (with outputs cleared or secrets scrubbed before committing!)</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 6 -->
+    <section class="step" id="step-6">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 6 &bull; Edge Export &amp; Verification</div>
+          <h2>Export ONNX, Verify Parity &amp; Push Weights Off-Git</h2>
+        </div>
+        <span class="step-eta">~10 min</span>
+      </div>
+
+      <p>Export to <strong>ONNX opset 17</strong>, verify PyTorch vs ONNXRuntime outputs match numerically, optionally inspect with <a href="https://netron.app" target="_blank" rel="noopener">Netron</a>, and upload weights to your <strong>private Hugging Face model repo</strong> (never Git).</p>
+
+      <div class="callout ok">
+        <strong class="c-title">Step 6B &mdash; Educational Samsung LittleBit Quantization Lab (Learning / Research Mode)</strong>
+        Since you are running <strong>Samsung <code>LittleBit</code></strong> for <strong>learning &amp; education</strong> (<code>CC BY-NC 4.0</code>, non-commercial), run it on <strong>Google Colab / Kaggle Linux CUDA GPU</strong> (do <em>not</em> install <code>third_party/LittleBit/requirements.txt</code> on local Windows &mdash; <code>torch==2.8.0+cu128</code> dropped your GTX 960M Maxwell GPU and <code>deepspeed</code> targets Linux).
+        Remember: <strong>LittleBit quantizes Transformer / LLM dense linear layers</strong> (sub-1-bit low-rank factorization + <code>SmoothSign</code>), <em>not</em> MobileNet CNNs &mdash; so test it on a small open LLM (e.g., <code>DeepSeek-R1-Distill-Qwen-1.5B</code>) and compare size / perplexity / latency against FP16 and 4-bit bitsandbytes!
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Colab T4 (Linux CUDA) — Educational LittleBit Sub-1-Bit LLM Quantization Experiment</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code># 1. Clone SamsungLabs/LittleBit (for learning / non-commercial experimentation)
+!git clone --depth 1 https://github.com/SamsungLabs/LittleBit.git /content/LittleBit
+!ls /content/LittleBit/quantization/modules /content/LittleBit/quantization/functions
+
+# 2. Check Colab CUDA GPU compatibility before installing requirements
+import torch
+print("CUDA:", torch.cuda.is_available(), "| GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "NONE")
+
+# 3. Inspect core LittleBit building blocks (LittleBitLinear + SmoothSign + binary packer)
+!head -n 60 /content/LittleBit/quantization/modules/littlebit.py
+!head -n 40 /content/LittleBit/quantization/functions/binary.py
+
+# 4. Run LittleBit reference unit tests on Colab Linux GPU/CPU
+%cd /content/LittleBit
+!pytest -q tests/ || python -m pytest -q tests/
+
+# 5. Follow LittleBit README flags for single-GPU QAT on a small LLM (e.g. 0.5B-1.5B):
+#    Compare FP16 vs 4-bit NF4 vs LittleBit sub-1-bit size (MB), perplexity, and tokens/s!
+#    Tip: pass --help to main.py first so exact CLI flags match the latest commit:
+!python main.py --help | head -n 45</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Colab Cell 4 — Export ONNX + ORT Parity Check + Upload to HF Model Repo</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>import numpy as np, torch, onnx, onnxruntime as ort
+from huggingface_hub import HfApi
+from google.colab import userdata, files
+
+model.eval().cpu()
+dummy = torch.randn(1, 3, 224, 224)
+onnx_path = "/content/artifacts/surface_guard_mobilenetv3_small.onnx"
+
+torch.onnx.export(
+    model, dummy, onnx_path,
+    input_names=["rgb"], output_names=["logits"],
+    dynamic_axes={"rgb": {0: "batch"}, "logits": {0: "batch"}},
+    opset_version=17,
+)
+
+# 1. Structural &amp; numerical parity check
+onnx.checker.check_model(onnx_path)
+sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+with torch.no_grad():
+    pt_out = model(dummy).numpy()
+ort_out = sess.run(None, {"rgb": dummy.numpy()})[0]
+max_diff = float(np.max(np.abs(pt_out - ort_out)))
+print(f"ONNX OK | max_abs_diff = {max_diff:.6f}")
+assert max_diff &lt; 1e-4, f"Mismatch too large: {max_diff}"
+
+# 2. Optional dynamic INT8 quantization (measure accuracy/false-safe on val before shipping!)
+from onnxruntime.quantization import quantize_dynamic, QuantType
+int8_path = "/content/artifacts/surface_guard_mobilenetv3_small_int8.onnx"
+quantize_dynamic(onnx_path, int8_path, weight_type=QuantType.QInt8)
+print("Exported FP32 + INT8 ONNX.")
+
+# 3. Push weights + labels.json to PRIVATE HF Model Repo (keep out of GitHub!)
+api = HfApi(token=userdata.get("HF_TOKEN"))
+model_repo = "YOUR_HF_USERNAME/didmi-surface-guard-models"
+api.create_repo(repo_id=model_repo, repo_type="model", private=True, exist_ok=True)
+api.upload_folder(
+    repo_id=model_repo,
+    repo_type="model",
+    folder_path="/content/artifacts",
+    path_in_repo="v0.1-mobilenetv3-small",
+)
+print("Uploaded model artifacts to https://huggingface.co/" + model_repo)
+
+# Optional local download for offline bench testing
+files.download(onnx_path)
+files.download("/content/artifacts/labels.json")</code></pre>
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s6-1"><span>Verified <code>max_abs_diff &lt; 1e-4</code> between PyTorch and ONNXRuntime CPU</span></label></li>
+        <li><label><input type="checkbox" data-check="s6-2"><span>Inspected <code>.onnx</code> input/output shape &amp; ops in <strong>Netron</strong> (<code>netron.app</code>)</span></label></li>
+        <li><label><input type="checkbox" data-check="s6-3"><span>Uploaded <code>.onnx</code> + <code>labels.json</code> + model card to private HF model repo (not committed to Git)</span></label></li>
+        <li><label><input type="checkbox" data-check="s6-4"><span>(Learning Mode) Cloned &amp; inspected <code>SamsungLabs/LittleBit</code> on Colab Linux CUDA and benchmarked against FP16 / 4-bit LLM</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 7 -->
+    <section class="step" id="step-7">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 7 &bull; Flight Module &amp; Real Data Loop</div>
+          <h2>Plug Into <code>didmi-surface-guard</code> Safely</h2>
+        </div>
+        <span class="step-eta">Architecture</span>
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">Verified &amp; Upgraded in <code>didmi-surface-guard/battery_rth_guard.py</code></strong>
+        Your per-1% battery tracker, RTH distance/time/battery calculation, and safe-landing pickup warning are now coded and tested:
+        <ul style="margin:6px 0 0;">
+          <li><strong>Every 1% drop auto-rescans</strong> (<code>rescan_every_1pct=True</code>) &rarr; triggers a 3-frame RGB+Depth median recalculation on every integer % drop.</li>
+          <li><strong>Home/Pilot RTH vs. Safe Pickup check:</strong> when remaining flight time &le; RTH time (even if RTH was already active!), the module sets <code>rth_possible=False</code>, <code>pilot_pickup_required=True</code>, diverts to the nearest reachable safe spot instead of flying dry toward Home, and displays the pickup coordinates + battery needed on the operator HUD.</li>
+          <li><strong>Dynamic pilot/host position:</strong> call <code>guard.set_home_xyz(pilot_xyz)</code> whenever the pilot moves (note: <code>safety_factor=1.35</code> and <code>reserve_buffer_s=15.0</code> are <code>TODO(measure)</code> defaults for real wind &amp; battery sag).</li>
+        </ul>
+      </div>
+
+      <p>Your existing standalone module (<code>flight_loop_hook.py</code> &rarr; <code>SurfaceGuardModule</code>) already runs a 3-stage RGB+Depth+NIR check in &lt;2 ms on CPU. Add the ONNX model as an <strong>extra veto layer</strong> — never let raw neural logits override geometry or depth safety checks.</p>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Python — Minimal ONNX Advisory Wrapper (fail-safe default = UNKNOWN)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>import json
+import numpy as np
+import onnxruntime as ort
+from contracts import SurfaceType
+
+class ONNXSurfaceAdvisor:
+    """Bounded, fail-safe RGB advisor. Always returns UNKNOWN on error or low confidence."""
+
+    def __init__(self, onnx_path: str, labels_path: str, safe_thresh: float = 0.90) -> None:
+        meta = json.loads(open(labels_path, encoding="utf-8").read())
+        self.img_size = int(meta["img_size"])
+        self.mean = np.array(meta["mean"], dtype=np.float32).reshape(1, 3, 1, 1)
+        self.std = np.array(meta["std"], dtype=np.float32).reshape(1, 3, 1, 1)
+        self.classes = [SurfaceType(c) for c in meta["classes"]]
+        self.safe_thresh = safe_thresh  # TODO(measure): calibrate via temperature scaling on real flights
+        self.sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+
+    def predict(self, rgb_u8: np.ndarray) -&gt; tuple[SurfaceType, float]:
+        try:
+            # Resize using cv2 or PIL to (img_size, img_size), RGB HWC -&gt; NCHW float32
+            import cv2
+            img = cv2.resize(rgb_u8, (self.img_size, self.img_size)).astype(np.float32) / 255.0
+            x = (img.transpose(2, 0, 1)[None, ...] - self.mean) / self.std
+            logits = self.sess.run(None, {"rgb": x})[0][0]
+            logits = logits - np.max(logits)
+            probs = np.exp(logits) / np.sum(np.exp(logits))
+            if not np.all(np.isfinite(probs)):
+                return SurfaceType.UNKNOWN, 0.0
+            idx = int(np.argmax(probs))
+            label, conf = self.classes[idx], float(probs[idx])
+            # Asymmetric gate: require HIGH confidence before saying SAFE_LAND
+            if label == SurfaceType.SAFE_LAND and conf &lt; self.safe_thresh:
+                return SurfaceType.UNKNOWN, conf
+            return label, conf
+        except Exception:
+            return SurfaceType.UNKNOWN, 0.0</code></pre>
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">Step 7B &mdash; NEW Live Module: <code>water_physics.py</code> (Ripple Depth, IGE Advisory &amp; Non-Negotiable Veto)</strong>
+        Coded directly inside <code>G:\office\Moozz\DIDMI surface gaurd landing\didmi-surface-guard\water_physics.py</code> and wired into <code>flight_loop_hook.py</code> &amp; <code>surface_detector.py</code> (all <strong>10/10 unit checks passing</strong>):
+        <ul style="margin:6px 0 0;">
+          <li><strong>Water-Ripple Depth (gravity-capillary dispersion relation):</strong>
+            <code>&omega;&sup2; = (g&middot;k + (&sigma;/&rho;)&middot;k&sup3;) &middot; tanh(k&middot;h) &rArr; h = atanh(R) / k</code>.
+            Pure-NumPy FFT extracts dominant <code>freq_hz</code> and <code>wavelength_m</code> from &ge;4 frames (requires calibrated <code>dt_s</code> and <code>meters_per_px</code>).
+            When <code>R &ge; 0.95</code> (deep-water limit), it returns <code>depth_m=None</code> (<code>DEEP_OR_SATURATED</code>) &mdash; never fabricates a depth!
+            <em>Safety rule:</em> ANY detected ripple immediately vetoes landing as <code>WATER</code> regardless of resolved depth (propwash Doppler offset is marked <code>TODO(measure)</code>).
+          </li>
+          <li><strong>Near-Water Ground Effect (IGE) Advisory (honest aerodynamics):</strong>
+            Cheeseman&ndash;Bennett formula discounted for compliant water (<code>water_compliance_factor=0.70</code>, <code>TODO(measure)</code>).
+            Ground effect slightly reduces <em>hover power</em> &mdash; it is <strong>NOT</strong> free forward speed, and low flight risks water spray ingestion &amp; wave strikes.
+            Below <code>min_water_clearance_m</code> (1.0 m default), <code>spray_risk=True</code> and <code>recommended_max_speed_mps=0.0</code> (climb clear!); above it, speed stays capped and <code>advisory_only=True</code>.
+          </li>
+          <li><strong>Non-Negotiable Veto Priority Chain (<code>apply_safety_veto</code>):</strong>
+            (1) Camera sharpness (Laplacian variance) &rarr; (2) Water ripple &rarr; (3) Depth/rangefinder geometry (never overridden by ML) &rarr; (4) Low-threshold ML hazard veto (<code>conf &ge; 0.35</code>) &rarr; (5) Asymmetric <code>SAFE_LAND</code> clearance (<code>conf &ge; 0.90</code>). Crashing ML advisor fails safe to <code>UNKNOWN</code>.
+          </li>
+        </ul>
+      </div>
+
+      <h3>5 Mandatory Safety Rules Before Connecting to MAVLink / ROS 2</h3>
+      <ol>
+        <li><strong>Fail-safe default:</strong> boot, exception, stale frame (<code>dt_s &gt; max_age_s</code>), or NaN &rarr; <code>HOLD / ABORT / UNKNOWN</code>.</li>
+        <li><strong>Hysteresis smoothing:</strong> require <code>N</code> consecutive agreeing frames (start at <code>5</code>, mark <code>TODO(measure)</code>) to upgrade &rarr; <code>LAND_OK</code>; drop to <code>HOLD/ABORT</code> <strong>immediately</strong> on 1 high-confidence hazard.</li>
+        <li><strong>Depth/geometry override:</strong> even if RGB says <code>SAFE_LAND</code>, veto when slope &gt; <code>10&deg;</code>, depth dropout is high (water/glass!), or porosity gap &ge; <code>0.40 m</code> (loose canopy).</li>
+        <li><strong>Real flight data schema (<code>metadata.jsonl</code>):</strong> record <code>flight_id</code>, <code>t_mono_s</code> (monotonic clock!), <code>alt_agl_m</code>, <code>roll_rad</code>/<code>pitch_rad</code>/<code>yaw_rad</code>, <code>gimbal_pitch_rad</code>, <code>frame_convention</code> (lock <code>NED/FRD</code> vs <code>ENU/FLU</code>), and always split train/val/test by <strong><code>flight_id</code></strong>.</li>
+        <li><strong>Calibration knobs to log per camera:</strong> FOV, distortion, lens-to-rangefinder offset, exposure/AWB lock, motion blur, and <code>latency_offset_s</code>.</li>
+      </ol>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s7-1"><span>Benchmarked ONNX inference latency on target edge hardware (Raspberry Pi + HAT) with CPU thermal check</span></label></li>
+        <li><label><input type="checkbox" data-check="s7-2"><span>Verified <code>ONNXSurfaceAdvisor</code> never upgrades an unsafe depth reading to <code>LAND_OK</code> (unit check with forced hazard depth)</span></label></li>
+        <li><label><input type="checkbox" data-check="s7-3"><span>Completed simulation replay (MuJoCo/PyBullet) before any props-off bench test</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 8 -->
+    <section class="step" id="step-8">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 8 &bull; Push &amp; Share</div>
+          <h2>Publish Your Standalone Repo &amp; Link Into <code>DIDMI-001</code></h2>
+        </div>
+        <span class="step-eta">~5 min</span>
+      </div>
+
+      <p>Before pushing anything publicly, double-check that <strong>no raw data, model weights, tokens, or NC-only references</strong> are staged in Git.</p>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>PowerShell — Safe pre-push audit, commit &amp; push</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code># Inside your canonical didmi-surface-guard/ directory:
+pytest -v
+python demo_runner.py
+
+git init -b main
+git status --short
+
+# Audit staged files — MUST see ZERO .zip, .jpg, .png dataset, .onnx, .pt, .env, kaggle.json!
+git add .
+git diff --cached --name-only
+
+git commit -m "feat: add surface guard module, training scripts, and walkthrough"
+
+# Create repo on GitHub (recommend PRIVATE first if commercial/proprietary!)
+git remote add origin https://github.com/Moozz94/didmi-surface-guard.git
+git push -u origin main
+
+# Optional: link inside main DIDMI workspace as a submodule later
+# cd G:\office\Moozz\DIDMI
+# git submodule add https://github.com/Moozz94/didmi-surface-guard.git didmi-surface-guard</code></pre>
+      </div>
+
+      <div class="callout ok">
+        <strong class="c-title">What Someone Else Needs to Reproduce Everything</strong>
+        Share just the Git repo URL + (if authorized) access to your private Hugging Face dataset/model repos. Their entire onboarding is:<br>
+        <code>git clone</code> &rarr; <code>pytest -v</code> &rarr; open <code>docs/training_walkthrough.html</code> &rarr; run <code>training/notebooks/colab_surface_guard_train.ipynb</code> with their own <code>HF_TOKEN</code>.
+      </div>
+
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s8-1"><span>Ran <code>git diff --cached --name-only</code> and confirmed ZERO datasets, weights, or tokens are staged</span></label></li>
+        <li><label><input type="checkbox" data-check="s8-2"><span>Confirmed repo visibility (<strong>Private</strong> recommended while developing commercially; note <code>Moozz94/DIDMI-001</code> is currently public)</span></label></li>
+        <li><label><input type="checkbox" data-check="s8-3"><span>Pushed <code>didmi-surface-guard</code> to GitHub and verified collaborator README quickstart works</span></label></li>
+      </ul>
+    </section>
+
+    <!-- STEP 9: DISCUSSION DRAFT — OPEN-SOURCE LLM / VLM + QUANTIZATION -->
+    <section class="step" id="step-9">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Step 9 &bull; Advanced / Discussion Draft</div>
+          <h2>Adding an Open-Source Reasoning LLM or VLM (Dual-Brain Architecture)</h2>
+        </div>
+        <span class="step-eta">Plan &amp; Discuss</span>
+      </div>
+
+      <p>Yes &mdash; you <strong>can</strong> fine-tune an already-trained open-weight LLM or Vision-Language Model (VLM) on your DIDMI data + safety principles using quantization (<strong>QLoRA 4-bit</strong>). The key engineering rule is <strong>where</strong> it runs:</p>
+
+      <div class="callout bad">
+        <strong class="c-title">Critical Realism Check: Do NOT Put an LLM Inside the Real-Time Flight Loop</strong>
+        Small VLMs/LLMs on a Raspberry Pi 5 take <strong>hundreds of milliseconds to several seconds per frame</strong> and can hallucinate.
+        Never let an LLM directly control motors or override depth/battery safety gates. Keep fast safety deterministic (<strong>System 1</strong>), and use the reasoning LLM/VLM as a slower supervisor, advisor, or offline teacher (<strong>System 2</strong>).
+      </div>
+
+      <!-- Dual-Brain Diagram -->
+      <div class="diagram-box" aria-label="Dual-Brain System 1 and System 2 architecture">
+        <svg viewBox="0 0 880 156" width="100%" height="156" role="img" aria-label="System 1 fast deterministic loop vs System 2 slow reasoning VLM or LLM">
+          <defs>
+            <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"></path>
+            </marker>
+          </defs>
+          <!-- System 1 box -->
+          <rect x="8" y="10" width="864" height="62" rx="10" fill="#e6f4ea" stroke="#81c995"/>
+          <text x="22" y="30" font-size="11.5" font-weight="700" fill="#0f5223">SYSTEM 1 &mdash; FAST ON-DRONE LOOP (10&ndash;30+ Hz &bull; Deterministic &bull; Safety Authority)</text>
+          <rect x="22" y="38" width="190" height="26" rx="6" fill="#fff" stroke="#a8dab5"/>
+          <text x="117" y="55" text-anchor="middle" font-size="11" fill="#161b22">Camera RGB + Depth + NIR</text>
+          <line x1="212" y1="51" x2="236" y2="51" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr2)"/>
+          <rect x="240" y="38" width="195" height="26" rx="6" fill="#fff" stroke="#a8dab5"/>
+          <text x="337" y="55" text-anchor="middle" font-size="11" fill="#161b22">MobileNetV3 / YOLO (ONNX INT8)</text>
+          <line x1="435" y1="51" x2="459" y2="51" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr2)"/>
+          <rect x="463" y="38" width="215" height="26" rx="6" fill="#fff" stroke="#a8dab5"/>
+          <text x="570" y="55" text-anchor="middle" font-size="11" fill="#161b22">SurfaceDetector + BatteryRTHGuard</text>
+          <line x1="678" y1="51" x2="702" y2="51" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr2)"/>
+          <rect x="706" y="38" width="150" height="26" rx="6" fill="#137333" stroke="#0f5223"/>
+          <text x="781" y="55" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">HOLD / RTH / LAND</text>
+
+          <!-- Vertical link -->
+          <line x1="570" y1="72" x2="570" y2="88" stroke="#57606a" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr2)"/>
+          <text x="580" y="84" font-size="10" fill="#57606a">telemetry JSON + snapshot (on pause / 1% drop / post-flight)</text>
+
+          <!-- System 2 box -->
+          <rect x="8" y="90" width="864" height="58" rx="10" fill="#f0ecfc" stroke="#b9a9ed"/>
+          <text x="22" y="110" font-size="11.5" font-weight="700" fill="#462b9e">SYSTEM 2 &mdash; SLOW REASONING LAYER (Ground Station / Cloud / Hover-Pause &bull; Advisory Only)</text>
+          <rect x="22" y="116" width="260" height="24" rx="6" fill="#fff" stroke="#cbc0f2"/>
+          <text x="152" y="132" text-anchor="middle" font-size="10.8" fill="#161b22">Fine-tuned VLM (SmolVLM2 / Qwen-VL)</text>
+          <rect x="296" y="116" width="275" height="24" rx="6" fill="#fff" stroke="#cbc0f2"/>
+          <text x="433" y="132" text-anchor="middle" font-size="10.8" fill="#161b22">Reasoning LLM (DeepSeek-R1-Distill MIT)</text>
+          <rect x="585" y="116" width="271" height="24" rx="6" fill="#fff" stroke="#cbc0f2"/>
+          <text x="720" y="132" text-anchor="middle" font-size="10.8" fill="#161b22">Auto-label &bull; Explain &bull; Distill to CNN</text>
+        </svg>
+      </div>
+
+      <h3>3-Tier Model Architecture (Pick the Right Size for Each Job)</h3>
+      <div class="callout info">
+        <strong class="c-title">Remember the MoE Memory Trap</strong>
+        <strong>Active parameters</strong> = compute speed per token. <strong>Total parameters</strong> = RAM/VRAM you still must load!
+        Even a 552B MoE model with 8B/16B active params still needs ~275&ndash;300+ GB of memory at 4-bit. No probabilistic LLM gives &ldquo;perfect&rdquo; guaranteed logic &mdash; deterministic safety always lives in code (<code>water_physics.py</code>, <code>surface_detector.py</code>, <code>battery_rth_guard.py</code>).
+      </div>
+      <ol>
+        <li><strong>Tier 1 &mdash; On-Drone Real-Time Safety (&lt;2 ms logic, 10&ndash;30+ Hz):</strong> Deterministic Python/C++/Rust veto code + tiny <code>MobileNetV3-Small</code> / <code>YOLO-sem</code> (<code>ONNX INT8</code>).</li>
+        <li><strong>Tier 2 &mdash; Heavy Cloud / Workstation Reasoning Teacher:</strong> Frontier multimodal MoE models below (auto-label <code>data/raw/IMG/</code>, review flight failures, generate reasoning JSONL datasets).</li>
+        <li><strong>Tier 3 &mdash; Fine-Tuned Small Local Edge Supervisor:</strong> Distill Tier 2 knowledge into a 256M&ndash;3B model trainable via 4-bit QLoRA on free Colab T4.</li>
+      </ol>
+
+      <h3>Tier 2 &mdash; Frontier Multimodal MoE Teachers (2026 Verified Specs)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Total / Active Params</th>
+              <th>Vision?</th>
+              <th>License</th>
+              <th>Fits Where? (4-bit Reality)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Qwen4-35B-A3B</strong> <em>(open)</em><br><small>Qwen4-Max is 2.4T API-only</small></td>
+              <td><strong>35B</strong> total / ~3B active<br><small>(+ ~20.5B PLE n-gram params)</small></td>
+              <td>Yes (img + video)</td>
+              <td><span class="badge ok">Apache 2.0</span></td>
+              <td><strong>Best self-hostable pick of the 4</strong> &mdash; workstation / rented GPU via <code>llama.cpp</code>, Ollama, vLLM. Too big for Pi.</td>
+            </tr>
+            <tr>
+              <td><strong>DeepSeek-V4.1-Flash</strong></td>
+              <td><strong>552B</strong> total / 8B prefill, 16B decode</td>
+              <td>Yes (native ViT)</td>
+              <td><span class="badge ok">MIT</span></td>
+              <td><strong>Cloud API / datacenter only</strong> (~275&ndash;300+ GB @ 4-bit). Top low-friction API reasoning teacher.</td>
+            </tr>
+            <tr>
+              <td><strong>GLM-4.5 / 4.5-Air / 4.5V</strong></td>
+              <td>355B (32B) / 106B (12B) / <strong>~108B (VLM)</strong></td>
+              <td><strong>4.5V:</strong> Yes (img + video)</td>
+              <td><span class="badge ok">MIT</span> (weights)<br><small>Apache 2.0 code</small></td>
+              <td>Server / multi-GPU or API (~55&ndash;65+ GB @ 4-bit for 4.5V). Strong multimodal teacher.</td>
+            </tr>
+            <tr>
+              <td><strong>MiniMax M4</strong></td>
+              <td><strong>2.74T</strong> total / 66B active</td>
+              <td>Yes (img + video)</td>
+              <td><span class="badge warn">Pending final text</span><br><small>Phased weight rollout</small></td>
+              <td><strong>Hyperscale / API only</strong> (~1.3&ndash;1.5 TB @ 4-bit). Skip for self-hosting or fine-tuning.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Tier 3 &mdash; Trainable Small Local Models (Free Colab T4 / Ground Laptop / Edge)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model Family &amp; Small Size</th>
+              <th>Modality</th>
+              <th>License (Commercial Check)</th>
+              <th>Fits Free Colab / Pi 5?</th>
+              <th>Best Role in DIDMI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>SmolVLM2</strong> (256M / 500M / 2.2B)</td>
+              <td>Image + Video + Text</td>
+              <td><span class="badge ok">Apache 2.0</span></td>
+              <td><strong>Colab T4 QLoRA: Yes</strong><br>Pi 5 (Q4/Q8): Slow (~sec/frame)</td>
+              <td><strong>Top pick</strong> for small, commercially safe image + text reasoning &amp; hover-pause checks.</td>
+            </tr>
+            <tr>
+              <td><strong>Qwen2.5-VL / Qwen3-VL</strong> (2B / 3B)</td>
+              <td>Image + Video + Text</td>
+              <td><span class="badge ok">Apache 2.0*</span><br><small>*Verify exact size card</small></td>
+              <td><strong>Colab T4 QLoRA: Yes</strong><br>Ground GPU / Jetson: Good</td>
+              <td><strong>Top pick</strong> for spatial grounding (bounding boxes on safe spots) &amp; auto-labeling <code>data/raw/IMG/</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>DeepSeek-R1-Distill</strong> (1.5B / 7B / 8B)</td>
+              <td>Text Reasoning Only</td>
+              <td><span class="badge ok">MIT</span><br><small>Check base Qwen/Llama terms</small></td>
+              <td><strong>Colab T4 QLoRA: Yes</strong><br>1.5B GGUF Q4: Pi 5 usable</td>
+              <td><strong>Top pick</strong> for telemetry JSON logic, RTH/pickup explanations &amp; educational <code>LittleBit</code> QAT tests.</td>
+            </tr>
+            <tr>
+              <td><strong>Gemma 3</strong> (1B text / 4B VLM)</td>
+              <td>Text (1B) / Multimodal (4B)</td>
+              <td><span class="badge warn">Gemma Terms</span><br><small>Commercial OK w/ policy terms</small></td>
+              <td>Colab T4 QLoRA: Yes<br>1B on edge: Light</td>
+              <td>Strong alternative if you accept Google's Gemma Terms instead of pure Apache/MIT.</td>
+            </tr>
+            <tr>
+              <td><strong>GLM-4.6V-Flash</strong> (~9B)</td>
+              <td>Reasoning / Vision</td>
+              <td><span class="badge warn">Check Repo Card</span><br><small>Varies by sub-model</small></td>
+              <td>Colab T4 (4-bit tight at 9B)<br><strong>Too heavy for Pi 5</strong></td>
+              <td>Ground-station / server reasoning &amp; offline teacher to distill labels into smaller DIDMI models.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Quantization Options in Your Training Pipeline</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Method</th>
+              <th>Applies To</th>
+              <th>License / Tooling</th>
+              <th>When to Use in DIDMI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>ONNXRuntime INT8 PTQ</strong></td>
+              <td>Vision CNNs (<code>MobileNetV3</code>, <code>YOLO-sem</code>)</td>
+              <td><span class="badge ok">MIT</span> (<code>onnxruntime</code>)</td>
+              <td><strong>Production System 1</strong> on Raspberry Pi + HAT (fast, deterministic, commercial-OK).</td>
+            </tr>
+            <tr>
+              <td><strong>QLoRA (4-bit NF4) &rarr; GGUF <code>Q4_K_M</code></strong></td>
+              <td>Small LLMs &amp; VLMs (<code>SmolVLM2</code>, <code>Qwen-VL</code>, <code>DeepSeek-R1-Distill</code>)</td>
+              <td><span class="badge ok">Apache/MIT</span> (<code>peft</code>, <code>bitsandbytes</code>, <code>llama.cpp</code>)</td>
+              <td><strong>Fine-tuning System 2 on free Colab/Kaggle T4</strong> (16 GB VRAM fits 1.5B&ndash;4B easily!) and running locally on ground laptop / Pi 5 slow mode.</td>
+            </tr>
+            <tr>
+              <td><strong><code>third_party/LittleBit/</code> (Sub-1-bit QAT)</strong></td>
+              <td>Dense Transformer / LLM linear layers only</td>
+              <td><span class="badge warn">CC BY-NC 4.0</span><br><small>Education / learning mode</small></td>
+              <td><strong>Active in Step 6B</strong> (Colab/Kaggle Linux CUDA, never local GTX 960M) for learning &amp; benchmarking sub-1-bit LLM compression. Not for CNNs or commercial shipping.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Starter Format: Train Logic + Principles Reasoning JSONL (System 2)</h3>
+      <p>To teach a small reasoning model <strong>critical thinking grounded in DIDMI's actual flight rules</strong>, generate structured JSONL examples straight from <code>battery_rth_guard.py</code> + <code>surface_detector.py</code> logs and fine-tune with QLoRA on Colab T4:</p>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>JSONL — Example DIDMI Safety-Reasoning Training Sample (system2_reasoning.jsonl)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>{
+  "instruction": "Evaluate drone landing safety using DIDMI rules. Return strict JSON with reasoning, decision, and pilot_warning.",
+  "input": {
+    "battery_pct": 40.0,
+    "remaining_flight_s": 40.0,
+    "rth_dist_m": 40.0,
+    "rth_battery_needed_pct": 43.2,
+    "surface_below": "WATER",
+    "depth_dropout_ratio": 0.92,
+    "nearest_safe_spot": {"type": "SAFE_LAND", "xyz_m": [38.0, 0.0, 2.0], "dist_m": 2.0, "battery_needed_pct": 11.1}
+  },
+  "output": {
+    "reasoning": "1) RTH requires 43.2% but only 40.0% remains (margin -3.2%) -&gt; home/pilot unreachable. 2) Current patch below is WATER with 0.92 depth dropout -&gt; reject immediately. 3) Nearest verified SAFE_LAND is 2.0m away requiring 11.1% (&lt; 40.0%) -&gt; reachable with reserve.",
+    "decision": "SAFE_LAND_DIVERT",
+    "rth_possible": false,
+    "pilot_pickup_required": true,
+    "target_xyz_m": [38.0, 0.0, 2.0],
+    "pilot_warning": "CANNOT RTH (need 43.2%, have 40.0%). Diverting 2.0m to SAFE_LAND (38.0, 0.0, 2.0m) using 11.1%. Pilot pickup required."
+  }
+}</code></pre>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>Colab T4 — Minimal 4-bit QLoRA Fine-Tune Starter (DeepSeek-R1-Distill-Qwen-1.5B, MIT)</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code>!pip -q install transformers peft bitsandbytes trl datasets accelerate
+
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from peft import LoraConfig
+from trl import SFTTrainer, SFTConfig
+
+MODEL_ID = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"  # MIT; swap for SmolVLM2 for vision+text
+
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",
+    bnb_4bit_compute_dtype=torch.float16,
+    bnb_4bit_use_double_quant=True,
+)
+tok = AutoTokenizer.from_pretrained(MODEL_ID)
+if tok.pad_token is None:
+    tok.pad_token = tok.eos_token
+
+model = AutoModelForCausalLM.from_pretrained(MODEL_ID, quantization_config=bnb, device_map="auto")
+ds = load_dataset("json", data_files="/content/system2_reasoning.jsonl", split="train")
+
+def format_row(r):
+    return {"text": f"### Instruction:\n{r['instruction']}\n### Telemetry:\n{r['input']}\n### Response:\n{r['output']}"}
+
+ds = ds.map(format_row)
+
+lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
+                  target_modules=["q_proj", "k_proj", "v_proj", "o_proj"])
+
+trainer = SFTTrainer(
+    model=model,
+    processing_class=tok,  # older trl &lt;0.12 uses tokenizer=tok
+    train_dataset=ds,
+    peft_config=lora,
+    args=SFTConfig(
+        output_dir="/content/didmi_r1_1p5b_lora",
+        per_device_train_batch_size=2,
+        gradient_accumulation_steps=4,
+        num_train_epochs=3,
+        learning_rate=2e-4,
+        fp16=True,
+        logging_steps=5,
+        save_strategy="epoch",
+        dataset_text_field="text",
+    ),
+)
+trainer.train()
+trainer.save_model("/content/didmi_r1_1p5b_lora")
+# After merging: convert to GGUF Q4_K_M with llama.cpp for ground-station / Pi 5 slow advisor!</code></pre>
+      </div>
+
+      <h3>Decisions to Discuss Before We Build System 2</h3>
+      <ul class="checklist">
+        <li><label><input type="checkbox" data-check="s9-1"><span><strong>Deployment target:</strong> Should the reasoning LLM/VLM run on the <strong>ground-station laptop / phone / cloud</strong> (recommended) or directly on the drone SBC?</span></label></li>
+        <li><label><input type="checkbox" data-check="s9-2"><span><strong>License lock:</strong> Stay strictly <strong>MIT / Apache 2.0</strong> (<code>SmolVLM2</code>, <code>Qwen-VL</code>, <code>DeepSeek-R1-Distill</code>) for commercial shipping, keeping <code>LittleBit</code> (<code>CC BY-NC 4.0</code>) and <code>UAVid</code> isolated for R&amp;D?</span></label></li>
+        <li><label><input type="checkbox" data-check="s9-3"><span><strong>Primary job of System 2:</strong> (a) Image + safety reasoning on hover-pause, (b) pilot natural-language alerts &amp; mission logic, (c) auto-labeling <code>data/raw/IMG/</code> + teacher distillation into <code>MobileNetV3/YOLO</code>, or all three?</span></label></li>
+      </ul>
+    </section>
+
+    <!-- TOOLS REFERENCE -->
+    <section class="step" id="tools">
+      <div class="step-header">
+        <div>
+          <div class="step-tag">Reference &bull; Free &amp; Open Tooling</div>
+          <h2>Recommended Free Platforms for Every Phase</h2>
+        </div>
+        <span class="step-eta">Cheat Sheet</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Best For</th>
+              <th>Watch-Out / Caveat</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Google Colab</strong></td><td>Free T4 GPU training + fast ONNX export + HF sync</td><td>Idle timeouts; always save best checkpoint to Drive or HF Hub</td></tr>
+            <tr><td><strong>Kaggle Notebooks</strong></td><td>Weekly GPU quota + direct mount of <code>alihanozturk</code> Safe Landing (<code>CC BY 4.0</code>)</td><td>Keep notebooks <strong>Private</strong> for commercial work</td></tr>
+            <tr><td><strong>Hugging Face Hub / Spaces</strong></td><td>Private dataset &amp; model versioning + quick Gradio browser demo</td><td>Audit license badges before flipping any repo Public</td></tr>
+            <tr><td><strong>Lightning AI Studios</strong></td><td>Persistent cloud IDE/notebook backup when Colab GPU is busy</td><td>Watch free monthly compute credit limit</td></tr>
+            <tr><td><strong>CVAT (self-hosted)</strong></td><td>Private bounding-box / pixel segmentation labeling on real flight frames</td><td>Keeps proprietary drone imagery 100% local</td></tr>
+            <tr><td><strong>Roboflow Universe / Annotate</strong></td><td>Quick labeling + augmentation for <code>GLASS_GLARE</code> / <code>SINKHOLE</code></td><td>Free tier can default workspaces to public; check privacy &amp; license per project</td></tr>
+            <tr><td><strong>MuJoCo / PyBullet</strong></td><td>Synthetic nadir RGB + Depth + surface normals (exact ground truth)</td><td>Huge win for glare, sinkhole concavity, and porous canopy gap</td></tr>
+            <tr><td><strong>TensorBoard / W&amp;B</strong></td><td>Loss curves, confusion matrices, per-class recall &amp; false-safe rate</td><td>Track <strong>hazard-as-SAFE rate = 0</strong> first, not just overall accuracy</td></tr>
+            <tr><td><strong>Netron</strong> (<code>netron.app</code>)</td><td>Visual inspection of ONNX input/output tensors, ops &amp; quantization</td><td>Confirm input name (<code>rgb</code>), shape, and norm before Pi deployment</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(function () {
+  const STORE_KEY = "didmi_sg_walkthrough_v1";
+
+  // Load & persist checklist progress
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); } catch (_) { saved = {}; }
+
+  const checks = Array.from(document.querySelectorAll('input[type="checkbox"][data-check]'));
+  const labelEl = document.getElementById("progress-label");
+  const fillEl = document.getElementById("progress-fill");
+
+  function updateProgress() {
+    let done = 0;
+    checks.forEach((cb) => {
+      const li = cb.closest("label");
+      if (cb.checked) {
+        done++;
+        li && li.classList.add("done");
+      } else {
+        li && li.classList.remove("done");
+      }
+    });
+    const total = checks.length;
+    labelEl.textContent = `${done} / ${total}`;
+    fillEl.style.width = total ? `${Math.round((done / total) * 100)}%` : "0%";
+  }
+
+  checks.forEach((cb) => {
+    const id = cb.dataset.check;
+    if (saved[id]) cb.checked = true;
+    cb.addEventListener("change", () => {
+      saved[id] = cb.checked;
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(saved)); } catch (_) {}
+      updateProgress();
+    });
+  });
+
+  document.getElementById("reset-progress").addEventListener("click", () => {
+    checks.forEach((cb) => (cb.checked = false));
+    saved = {};
+    try { localStorage.removeItem(STORE_KEY); } catch (_) {}
+    updateProgress();
+  });
+
+  updateProgress();
+
+  // Dataset license filters
+  const filterBtns = document.querySelectorAll(".filter-btn");
+  const rows = document.querySelectorAll("#dataset-table tbody tr");
+  filterBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      filterBtns.forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const f = btn.dataset.filter;
+      rows.forEach((row) => {
+        if (f === "all") {
+          row.style.display = "";
+        } else {
+          const cats = (row.dataset.cat || "").split(/\s+/);
+          row.style.display = cats.includes(f) ? "" : "none";
+        }
+      });
+    });
+  });
+
+  // Tabs
+  const tabBtns = document.querySelectorAll(".tab-btn");
+  const tabPanels = document.querySelectorAll(".tab-panel");
+  tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tabBtns.forEach((b) => b.classList.remove("active"));
+      tabPanels.forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      const panel = document.getElementById("tab-" + btn.dataset.tab);
+      panel && panel.classList.add("active");
+    });
+  });
+
+  // Copy buttons
+  document.querySelectorAll(".copy-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const code = btn.closest(".code-block").querySelector("pre").innerText;
+      try {
+        await navigator.clipboard.writeText(code);
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400);
+      } catch (_) {
+        // Fallback for restricted file:// contexts
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        btn.textContent = "Copied!";
+        btn.classList.add("copied");
+        setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400);
+      }
+    });
+  });
+
+  // Active TOC highlight on scroll
+  const tocLinks = Array.from(document.querySelectorAll("nav.toc a"));
+  const sections = tocLinks
+    .map((a) => document.querySelector(a.getAttribute("href")))
+    .filter(Boolean);
+
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            const id = "#" + entry.target.id;
+            tocLinks.forEach((a) => a.classList.toggle("active", a.getAttribute("href") === id));
+          }
+        });
+      },
+      { rootMargin: "-20% 0px -65% 0px", threshold: 0 }
+    );
+    sections.forEach((s) => io.observe(s));
+  }
+})();
+</script>
+</body>
+</html>

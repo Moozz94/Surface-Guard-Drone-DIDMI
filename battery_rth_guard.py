@@ -32,6 +32,8 @@ class GuardConfig:
     warn_margin_s: float = 40.0
 
     # Key battery % checkpoints forcing active multi-frame RGB+Depth recalculation
+    # When rescan_every_1pct=True, every integer 1% drop triggers a recalculation automatically.
+    rescan_every_1pct: bool = True
     rescan_checkpoints_pct: Tuple[int, ...] = (50, 25, 15, 10, 5, 3, 2, 1)
     critical_pct: float = 3.0
     terminal_pct: float = 1.0
@@ -79,6 +81,12 @@ class BatteryRTHGuard:
         self.battery_pct = max(0.0, min(100.0, float(pct)))
         self._last_int_pct = int(math.floor(self.battery_pct))
 
+    def set_home_xyz(self, xyz: Tuple[float, float, float]) -> None:
+        """Update home / pilot / host position dynamically (SI meters)."""
+        self.home_xyz = xyz
+        if self.spots:
+            self.spots[0] = SpotRecord(xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=self.elapsed_s)
+
     def trigger_rth(self) -> None:
         """Operator or failsafe Return-to-Home trigger."""
         self.rth_requested = True
@@ -93,6 +101,7 @@ class BatteryRTHGuard:
         surface: SurfaceReport,
         imu_accel_norm: float = 9.81,
     ) -> GuardDecision:
+        dt = float(dt) if math.isfinite(dt) and dt > 0.0 else 0.0
         self.elapsed_s += dt
         if self.cfg.total_flight_time_s > 0:
             self.battery_pct = max(0.0, self.battery_pct - (dt / self.cfg.total_flight_time_s) * 100.0)
@@ -118,8 +127,9 @@ class BatteryRTHGuard:
         rth_batt_pct = self._time_to_pct(rth_time_s)
         rth_margin_pct = self.battery_pct - rth_batt_pct
 
+        rth_possible = rem_s > rth_time_s
         allow_perch = self.battery_pct <= self.cfg.critical_pct
-        best_spot = self._best_spot(drone_xyz, allow_perch=allow_perch)
+        best_spot = self._best_spot(drone_xyz, allow_perch=allow_perch, max_time_s=rem_s)
 
         prediction_reliable = (
             surface.confidence >= 0.55
@@ -133,8 +143,14 @@ class BatteryRTHGuard:
         else:
             spot_dist_m, t_land_s, batt_land_pct = None, None, None
 
-        # Trigger active RGB+Depth photo retake / recalculation on checkpoint or unreliable reading
-        request_rescan = hit_checkpoint or (dropped_1pct and not prediction_reliable)
+        # Trigger active RGB+Depth photo retake / recalculation on every 1% drop (or checkpoints)
+        request_rescan = (
+            (self.cfg.rescan_every_1pct and dropped_1pct)
+            or hit_checkpoint
+            or (dropped_1pct and not prediction_reliable)
+        )
+        pickup_required = (not rth_possible) and (not self.disarmed)
+        pickup_target = best_spot.xyz if (pickup_required and best_spot is not None) else None
 
         # 3. Already disarmed
         if self.disarmed:
@@ -142,13 +158,14 @@ class BatteryRTHGuard:
                 rem_s, surface, AlertLevel.TERMINAL_PERCH, True, False,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
                 f"DISARMED on {surface.surface_type.value} at ({drone_xyz[0]:.1f}, {drone_xyz[1]:.1f}, {drone_xyz[2]:.1f}m)",
+                rth_possible=False, pilot_pickup_required=True, pickup_target_xyz=drone_xyz,
             )
             return GuardDecision(
                 LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud, drone_xyz
             )
 
-        # 4. Determine Alert Tier
-        alert = self._alert_tier(rem_s, t_land_s, prediction_reliable)
+        # 4. Determine Alert Tier (checks BOTH safe-landing time AND RTH-to-home/pilot reachability)
+        alert = self._alert_tier(rem_s, t_land_s, rth_time_s, prediction_reliable)
 
         # 5. Active Wave-Off Climb (caught hazard or loose canopy mid-descent)
         if self.stage == DescentStage.WAVE_OFF_CLIMB:
@@ -157,6 +174,7 @@ class BatteryRTHGuard:
                 hud = self._hud(
                     rem_s, surface, alert, prediction_reliable, True,
                     spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
+                    rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
                 )
                 return GuardDecision(LandingAction.WAVE_OFF_CLIMB, True, None, VelocityCmd(0, 0, 0.75, 0), True, hud)
             self.stage = DescentStage.CRUISE
@@ -173,10 +191,15 @@ class BatteryRTHGuard:
         if alert in (AlertLevel.NOMINAL, AlertLevel.LOW_BATTERY_WARN, AlertLevel.PREDICTION_UNCERTAIN):
             if alert == AlertLevel.PREDICTION_UNCERTAIN:
                 msg = f"WARN: Cannot reliably predict landing space ({surface.reason}) — retaking RGB+Depth scan!"
-            elif alert == AlertLevel.LOW_BATTERY_WARN and t_land_s is not None and batt_land_pct is not None:
+            elif alert == AlertLevel.LOW_BATTERY_WARN:
+                land_info = (
+                    f"Safe land {spot_dist_m:.1f}m needs {batt_land_pct:.1f}% ({t_land_s:.0f}s)"
+                    if t_land_s is not None and batt_land_pct is not None and spot_dist_m is not None
+                    else "Safe land spot unavailable"
+                )
                 msg = (
-                    f"LOW_BATTERY ({self.battery_pct:.1f}%): Need {batt_land_pct:.1f}% "
-                    f"({t_land_s:.0f}s) to land | RTH {rth_dist_m:.1f}m"
+                    f"LOW_BATTERY ({self.battery_pct:.1f}%): RTH needs {rth_batt_pct:.1f}% "
+                    f"(margin {rth_margin_pct:+.1f}%) | {land_info}"
                 )
             else:
                 msg = f"CRUISE ({self.battery_pct:.1f}%): Over {surface.surface_type.value} | RTH margin {rth_margin_pct:+.1f}%"
@@ -184,26 +207,42 @@ class BatteryRTHGuard:
             hud = self._hud(
                 rem_s, surface, alert, prediction_reliable, request_rescan,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
+                rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
             return GuardDecision(action, False, best_spot.xyz if best_spot else None, None, request_rescan, hud)
 
-        # 8. RTH, Safe-Land Divert, or Critical Solid-Branch Search
+        # 8. RTH, Safe-Land Divert (incl. RTH unreachable -> pilot pickup), or Critical Solid-Branch Search
         return self._handle_divert_and_descent(
             alert, drone_xyz, surface, imu_accel_norm, rem_s, prediction_reliable, request_rescan,
             spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
             allow_perch=(alert == AlertLevel.CRITICAL_PERCH_SEARCH),
+            rth_possible=rth_possible,
+            pickup_required=pickup_required,
+            pickup_target=pickup_target,
         )
 
     def _handle_divert_and_descent(
         self, alert, drone_xyz, surface, imu_accel, rem_s, pred_ok, rescan,
         spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
-        allow_perch: bool,
+        allow_perch: bool, rth_possible: bool = True, pickup_required: bool = False,
+        pickup_target: Optional[Tuple[float, float, float]] = None,
     ) -> GuardDecision:
-        if self.active_target is None or self._is_blacklisted(self.active_target.xyz):
+        # Clear an unreachable home target when diverting for pilot pickup
+        candidate = self._best_spot(drone_xyz, allow_perch=allow_perch, max_time_s=rem_s)
+        if (
+            self.active_target is None
+            or self._is_blacklisted(self.active_target.xyz)
+            or (
+                pickup_required
+                and self._hdist(self.active_target.xyz, self.home_xyz) < 0.2
+                and candidate is not None
+                and self._hdist(candidate.xyz, self.home_xyz) >= 0.2
+            )
+        ):
             self.active_target = (
                 SpotRecord(self.home_xyz, SurfaceType.SAFE_LAND, 3, 1.0, self.elapsed_s)
                 if alert == AlertLevel.RTH_ACTIVE
-                else self._best_spot(drone_xyz, allow_perch=allow_perch)
+                else candidate
             )
 
         here_ok = surface.safe_for_normal_land or (allow_perch and surface.safe_for_perch and surface.is_solid)
@@ -221,20 +260,36 @@ class BatteryRTHGuard:
             hud = self._hud(
                 rem_s, surface, alert, pred_ok, True,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
+                rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
             return GuardDecision(LandingAction.TRANSIT_TO_SPOT, True, None, VelocityCmd(0.8, 0.0, 0.0, 0.35), True, hud)
 
         dist = self._hdist(drone_xyz, self.active_target.xyz)
+        if pickup_required:
+            pickup_target = self.active_target.xyz
         if dist > self.cfg.spot_arrival_radius_m and self.stage == DescentStage.CRUISE:
             dx, dy = self.active_target.xyz[0] - drone_xyz[0], self.active_target.xyz[1] - drone_xyz[1]
             spd = min(self.cfg.return_speed_mps, max(0.5, dist))
             cmd = VelocityCmd((dx / (dist + 1e-6)) * spd, (dy / (dist + 1e-6)) * spd, 0.0, 0.0)
-            msg = f"{alert.value}: Transit {dist:.1f}m to {self.active_target.surface_type.value}"
+            if pickup_required:
+                need_pct = self._time_to_pct(self._est_time_s(dist, drone_xyz[2]))
+                msg = (
+                    f"NO RTH (need {rth_batt_pct:.1f}%, have {self.battery_pct:.1f}%): "
+                    f"PILOT PICKUP REQUIRED -> {self.active_target.surface_type.value} "
+                    f"({self.active_target.xyz[0]:.1f}, {self.active_target.xyz[1]:.1f}) "
+                    f"[{dist:.1f}m | {need_pct:.1f}% batt]"
+                )
+            else:
+                msg = f"{alert.value}: Transit {dist:.1f}m to {self.active_target.surface_type.value}"
             hud = self._hud(
                 rem_s, surface, alert, pred_ok, rescan,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
+                rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
-            return GuardDecision(LandingAction.TRANSIT_TO_SPOT, True, self.active_target.xyz, cmd, rescan, hud)
+            return GuardDecision(
+                LandingAction.TRANSIT_TO_SPOT, True, self.active_target.xyz, cmd, rescan, hud,
+                pickup_xyz=pickup_target,
+            )
 
         # Multi-Stage Descent (Stage 1 -> Stage 2 -> Stage 3 Solidity/Propwash Check)
         z = drone_xyz[2]
@@ -349,7 +404,10 @@ class BatteryRTHGuard:
         self.disarmed = True
         self.stage = DescentStage.FINAL_TOUCHDOWN
         msg = f"TOUCHDOWN & DISARM on {surface.surface_type.value} | Pickup=({drone_xyz[0]:.2f}, {drone_xyz[1]:.2f}, {drone_xyz[2]:.2f}m)"
-        hud = self._hud(rem_s, surface, alert, True, False, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m, msg)
+        hud = self._hud(
+            rem_s, surface, alert, True, False, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m, msg,
+            pilot_pickup_required=True, pickup_target_xyz=drone_xyz,
+        )
         return GuardDecision(
             LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud, pickup_xyz=drone_xyz
         )
@@ -363,22 +421,35 @@ class BatteryRTHGuard:
             SpotRecord(xyz, surface.surface_type, surface.perch_priority, surface.solidity_score, self.elapsed_s)
         )
 
-    def _best_spot(self, xyz: Tuple[float, float, float], allow_perch: bool) -> Optional[SpotRecord]:
+    def _best_spot(
+        self, xyz: Tuple[float, float, float], allow_perch: bool, max_time_s: Optional[float] = None
+    ) -> Optional[SpotRecord]:
         valid = [s for s in self.spots if not self._is_blacklisted(s.xyz) and (allow_perch or s.priority == 3)]
         if not valid:
             return None
+        if max_time_s is not None:
+            reachable = [s for s in valid if self._est_time_s(self._hdist(xyz, s.xyz), xyz[2]) <= max_time_s]
+            if reachable:
+                valid = reachable
         return min(valid, key=lambda s: self._hdist(xyz, s.xyz) - (3.5 * s.priority) - (1.5 * s.solidity_score))
 
-    def _alert_tier(self, rem_s: float, t_land_s: Optional[float], pred_ok: bool) -> AlertLevel:
+    def _alert_tier(
+        self, rem_s: float, t_land_s: Optional[float], rth_time_s: float, pred_ok: bool
+    ) -> AlertLevel:
         if self.battery_pct <= self.cfg.terminal_pct:
             return AlertLevel.TERMINAL_PERCH
         if self.battery_pct <= self.cfg.critical_pct:
             return AlertLevel.CRITICAL_PERCH_SEARCH
+        # Point of no return: cannot make it back to home/pilot -> abort RTH and land safely for pickup
+        if rem_s <= rth_time_s:
+            return AlertLevel.SAFE_LAND_DIVERT
         if self.rth_requested:
             return AlertLevel.RTH_ACTIVE
         if t_land_s is not None and rem_s <= t_land_s:
             return AlertLevel.SAFE_LAND_DIVERT
-        if t_land_s is not None and rem_s <= t_land_s + self.cfg.warn_margin_s:
+        if (t_land_s is not None and rem_s <= t_land_s + self.cfg.warn_margin_s) or (
+            rem_s <= rth_time_s + self.cfg.warn_margin_s
+        ):
             return AlertLevel.LOW_BATTERY_WARN
         if not pred_ok:
             return AlertLevel.PREDICTION_UNCERTAIN
@@ -403,7 +474,15 @@ class BatteryRTHGuard:
     def _hdist(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
         return math.hypot(a[0] - b[0], a[1] - b[1])
 
-    def _hud(self, rem_s, surface, alert, pred_ok, rescan, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m, msg) -> TelemetryHUDData:
+    def _hud(
+        self, rem_s, surface, alert, pred_ok, rescan, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m, msg,
+        rth_possible: Optional[bool] = None, pilot_pickup_required: Optional[bool] = None,
+        pickup_target_xyz: Optional[Tuple[float, float, float]] = None,
+    ) -> TelemetryHUDData:
+        if rth_possible is None:
+            rth_possible = rem_s > rth_t
+        if pilot_pickup_required is None:
+            pilot_pickup_required = not rth_possible
         return TelemetryHUDData(
             battery_pct=self.battery_pct, remaining_flight_s=rem_s,
             surface_type=surface.surface_type, is_solid=surface.is_solid,
@@ -412,5 +491,7 @@ class BatteryRTHGuard:
             time_to_land_s=t_l, battery_needed_land_pct=b_l,
             rth_dist_m=rth_d, rth_time_s=rth_t,
             rth_battery_needed_pct=rth_b, rth_battery_margin_pct=rth_m,
-            status_message=msg,
+            status_message=msg, rth_possible=rth_possible,
+            pilot_pickup_required=pilot_pickup_required,
+            pickup_target_xyz=pickup_target_xyz,
         )

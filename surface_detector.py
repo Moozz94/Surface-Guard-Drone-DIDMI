@@ -4,12 +4,18 @@ Runs in < 2 ms on CPU using pure NumPy.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 import warnings
 import numpy as np
 
 from contracts import DescentStage, SurfaceReport, SurfaceType
+from water_physics import (
+    RippleReport,
+    WaterPhysicsConfig,
+    analyze_ripple_frames,
+    compute_image_sharpness,
+)
 
 
 @dataclass
@@ -48,8 +54,13 @@ class DetectorConfig:
 class SurfaceDetector:
     """Continuous terrain classifier + 3-stage solidity & branch verifier."""
 
-    def __init__(self, cfg: Optional[DetectorConfig] = None) -> None:
+    def __init__(
+        self,
+        cfg: Optional[DetectorConfig] = None,
+        water_cfg: Optional[WaterPhysicsConfig] = None,
+    ) -> None:
         self.cfg = cfg or DetectorConfig()
+        self.water_cfg = water_cfg or WaterPhysicsConfig()
         self._prev_gray: Optional[np.ndarray] = None
         self._prev_depth: Optional[np.ndarray] = None
 
@@ -73,11 +84,21 @@ class SurfaceDetector:
         nir_frames: Optional[List[Optional[np.ndarray]]],
         altitude_m: float,
         stage: DescentStage,
+        dt_s: Optional[float] = None,
+        meters_per_px: Optional[float] = None,
     ) -> SurfaceReport:
-        """Fuse multiple fresh RGB+Depth captures (median depth) to reject sensor glitches."""
+        """Fuse multiple fresh RGB+Depth captures (median depth) and optional ripple FFT."""
         if len(rgb_frames) == 1:
             nir0 = nir_frames[0] if nir_frames else None
             return self.analyze(rgb_frames[0], depth_frames[0], nir0, altitude_m, stage)
+
+        ripple: Optional[RippleReport] = None
+        if dt_s is not None and meters_per_px is not None and len(rgb_frames) >= 4:
+            grays = [
+                (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]).astype(np.float32) / 255.0
+                for f in rgb_frames
+            ]
+            ripple = analyze_ripple_frames(grays, dt_s, meters_per_px, self.water_cfg)
 
         fused_rgb = np.median(np.stack(rgb_frames, axis=0), axis=0).astype(np.uint8)
         with warnings.catch_warnings():
@@ -86,7 +107,7 @@ class SurfaceDetector:
         fused_nir = None
         if nir_frames and all(f is not None for f in nir_frames):
             fused_nir = np.median(np.stack(nir_frames, axis=0), axis=0).astype(np.float32)
-        return self.analyze(fused_rgb, fused_depth, fused_nir, altitude_m, stage)
+        return self.analyze(fused_rgb, fused_depth, fused_nir, altitude_m, stage, ripple=ripple)
 
     def analyze(
         self,
@@ -95,6 +116,20 @@ class SurfaceDetector:
         nir_patch: Optional[np.ndarray],
         altitude_m: float,
         stage: DescentStage = DescentStage.CRUISE,
+        ripple: Optional[RippleReport] = None,
+    ) -> SurfaceReport:
+        sharpness_var = compute_image_sharpness(rgb_patch)
+        rep = self._analyze_core(rgb_patch, depth_patch, nir_patch, altitude_m, stage, ripple)
+        return replace(rep, sharpness_var=sharpness_var)
+
+    def _analyze_core(
+        self,
+        rgb_patch: np.ndarray,
+        depth_patch: np.ndarray,
+        nir_patch: Optional[np.ndarray],
+        altitude_m: float,
+        stage: DescentStage = DescentStage.CRUISE,
+        ripple: Optional[RippleReport] = None,
     ) -> SurfaceReport:
         rgb_f = rgb_patch.astype(np.float32) / 255.0
         r, g, b = rgb_f[..., 0], rgb_f[..., 1], rgb_f[..., 2]
@@ -162,20 +197,28 @@ class SurfaceDetector:
                 (0.0, 0.0), dropout, porosity, "Specular glass/mirror glare",
             )
 
-        # (B) Water (spectral/dropout or Stage 3 propwash ripple)
+        # (B) Water (spectral/dropout, Stage 3 propwash ripple, or FFT ripple report)
         if (
-            dropout >= self.cfg.water_dropout_thresh
+            (ripple is not None and ripple.ripple_detected)
+            or dropout >= self.cfg.water_dropout_thresh
             or (ndwi >= self.cfg.water_ndwi_thresh and nir_mean <= self.cfg.water_nir_max)
             or (propwash_unstable and nir_mean < 0.38)
         ):
             why = (
-                "Stage 3 propwash exposed still water"
-                if propwash_unstable
-                else "NIR absorption / depth dropout (water)"
+                ripple.reason
+                if (ripple is not None and ripple.ripple_detected)
+                else (
+                    "Stage 3 propwash exposed still water"
+                    if propwash_unstable
+                    else "NIR absorption / depth dropout (water)"
+                )
             )
+            w_depth = ripple.depth_m if ripple is not None else None
+            w_regime = ripple.depth_regime if ripple is not None else "NONE"
             return self._rep(
                 SurfaceType.WATER, stage, 0.92, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, why,
+                water_depth_est_m=w_depth, water_depth_regime=w_regime,
             )
 
         # (C) Sinkhole concavity
@@ -382,10 +425,14 @@ class SurfaceDetector:
         stype: SurfaceType, stage: DescentStage, conf: float, is_solid: bool,
         safe_norm: bool, safe_perch: bool, prio: int, solidity: float,
         offset: Tuple[float, float], dropout: float, porosity: float, reason: str,
+        sharpness_var: float = 0.0, water_depth_est_m: Optional[float] = None,
+        water_depth_regime: str = "NONE",
     ) -> SurfaceReport:
         return SurfaceReport(
             surface_type=stype, stage=stage, confidence=conf, is_solid=is_solid,
             safe_for_normal_land=safe_norm, safe_for_perch=safe_perch,
             perch_priority=prio, solidity_score=solidity, target_offset_xy=offset,
             dropout_ratio=dropout, porosity_ratio=porosity, reason=reason,
+            sharpness_var=sharpness_var, water_depth_est_m=water_depth_est_m,
+            water_depth_regime=water_depth_regime,
         )

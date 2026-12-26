@@ -1,19 +1,49 @@
+# Secrets (never commit)
+.env
+**/.env
+**/.env.*
+!.env.example
+*.pem
+*.key
+kaggle.json
+*token*
+
+# Datasets & local caches (keep off Git — host on HF Hub or cloud storage)
+data/
+datasets/
+*.zip
+*.tar.gz
+*.parquet
+*.h5
+*.hdf5
+.hf_cache/
+
+# Model weights & run outputs (store in HF Model Hub or GitHub Releases)
+*.pt
+*.pth
+*.onnx
+*.tflite
+*.engine
+*.safetensors
+*.gguf
+checkpoints/
+runs/
+artifacts/
+
+# Python / notebooks / OS / IDE
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 *.egg-info/
 dist/
 build/
+.ipynb_checkpoints/
 hud_preview.png
-
-# Datasets, weights, logs, and secrets
-data/
-logs/
-*.zip
-*.pt
-*.onnx
-*.tflite
-.env
-.env.*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
