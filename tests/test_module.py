@@ -287,3 +287,86 @@ def test_flight_loop_hook_enforces_non_negotiable_veto():
     assert mod_err.last_veto is not None and mod_err.last_veto.vetoed is True
     assert dec_err.hud.surface_type == SurfaceType.UNKNOWN
     assert dec_err.hud.is_solid is False
+
+
+def test_world_state_event_gate_filters_redundant_and_triggers_reasoning():
+    import json
+    from world_state import EventGate
+    from water_physics import VetoDecision
+
+    rng = np.random.default_rng(9)
+    textured = np.clip(
+        np.full((36, 36, 3), (145, 138, 120), dtype=np.int16) + rng.integers(-10, 11, size=(36, 36, 3)),
+        0, 255,
+    ).astype(np.uint8)
+    depth = np.full((36, 36), 2.0, dtype=np.float32)
+    nir = np.full((36, 36), 0.62, dtype=np.float32)
+
+    mod = SurfaceGuardModule(home_xyz=(0.0, 0.0, 2.0), cfg=GuardConfig(total_flight_time_s=100.0))
+    mod.guard.set_battery_pct(80.8)
+    gate = EventGate(heartbeat_s=5.0)
+
+    # First nominal frame -> emitted (STATE_CHANGE), NO LLM reasoning wake-up
+    d1, _ = mod.step(0.1, (1.0, 0.0, 2.0), lambda: (textured, depth, nir))
+    ws1 = gate.evaluate("f1", 0.1, (1.0, 0.0, 2.0), d1, veto=mod.last_veto)
+    assert ws1 is not None and ws1.needs_reasoning is False
+    assert json.loads(ws1.to_json())["schema_version"] == "1.0"
+
+    # Immediate duplicate nominal frame -> DROPPED!
+    d2, _ = mod.step(0.1, (1.0, 0.0, 2.0), lambda: (textured, depth, nir))
+    ws2 = gate.evaluate("f1", 0.2, (1.0, 0.0, 2.0), d2, veto=mod.last_veto)
+    assert ws2 is None
+
+    # 1% battery drop in nominal cruise -> emitted for telemetry, still NO LLM wake-up
+    mod.guard.set_battery_pct(80.1)
+    d3, _ = mod.step(0.2, (1.0, 0.0, 2.0), lambda: (textured, depth, nir))
+    ws3 = gate.evaluate("f1", 0.4, (1.0, 0.0, 2.0), d3, veto=mod.last_veto)
+    assert ws3 is not None and "BATT_1PCT_DROP" in ws3.trigger_reasons
+    assert ws3.needs_reasoning is False
+
+    # Ripple veto conflict -> emitted, raw saved, AND wakes up reasoning LLM!
+    rip_veto = VetoDecision("VETO_REJECT", SurfaceType.WATER, True, "RIPPLE", 100.0, 0.05, "SHALLOW_RESOLVED", "ripple")
+    ws4 = gate.evaluate("f1", 0.6, (1.0, 0.0, 2.0), d3, veto=rip_veto)
+    assert ws4 is not None and ws4.save_raw_frame is True and ws4.needs_reasoning is True
+    assert "VETO_CONFLICT_RIPPLE" in ws4.trigger_reasons
+    assert gate.stats()["total_frames"] == 4
+    assert gate.stats()["emitted_packets"] == 3
+
+
+def test_tiny_decision_mlp_int8_and_veto_authority():
+    import tempfile
+    from pathlib import Path
+    from decision_model import (
+        FEATURE_DIM,
+        TinyDecisionMLP,
+        extract_features,
+        save_decision_model_npz,
+    )
+    from water_physics import RippleReport, apply_safety_veto
+
+    rng = np.random.default_rng(5)
+    w1 = rng.normal(0.0, 0.3, (FEATURE_DIM, 24)).astype(np.float32)
+    b1 = np.zeros(24, dtype=np.float32)
+    w2 = rng.normal(0.0, 0.3, (24, 3)).astype(np.float32)
+    b2 = np.array([2.0, -1.0, -1.0], dtype=np.float32)  # biases toward LAND_CANDIDATE
+
+    with tempfile.TemporaryDirectory() as td:
+        fp = save_decision_model_npz(Path(td) / "fp32.npz", w1, b1, w2, b2, int8=False)
+        q8 = save_decision_model_npz(Path(td) / "int8.npz", w1, b1, w2, b2, int8=True)
+        assert q8.stat().st_size <= 5000, f"INT8 model unexpectedly large: {q8.stat().st_size}"
+
+        m_fp, m_q8 = TinyDecisionMLP.load_npz(fp), TinyDecisionMLP.load_npz(q8)
+        feat = extract_features(
+            np.array([0.0, 0.0, 0.0, 0.96, 0.01, 0.01, 0.02], dtype=np.float32),
+            depth_dropout=0.02, depth_porosity=0.01, depth_std_m=0.01, slope_deg=2.0,
+            sharpness_var=140.0, ripple_detected=False, nir_mean=0.60, battery_pct=75.0, rth_margin_pct=40.0,
+        )
+        o_fp, o_q8 = m_fp.predict(feat), m_q8.predict(feat)
+        assert o_fp.class_id == o_q8.class_id
+
+        # Non-negotiable safety rule: even if MLP says LAND_CANDIDATE, ripple veto MUST still reject!
+        det = SurfaceDetector()
+        safe_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.STAGE_2_VERIFY)
+        rip = RippleReport(True, 1.2, 0.5, 0.05, "SHALLOW_RESOLVED", 0.08, "ripple")
+        veto = apply_safety_veto(safe_rep, sharpness_var=120.0, ripple=rip)
+        assert o_q8.label == "LAND_CANDIDATE" and veto.vetoed is True and veto.final_surface == SurfaceType.WATER

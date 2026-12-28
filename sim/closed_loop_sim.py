@@ -32,6 +32,7 @@ from battery_rth_guard import GuardConfig
 from contracts import LandingAction, SurfaceType
 from flight_loop_hook import SurfaceGuardModule
 from water_physics import WaterPhysicsConfig, analyze_ripple_frames
+from world_state import EventGate
 
 MAX_SPEED_MPS = 2.2   # Bounded actuation limit (SI)
 MAX_ALT_M = 8.0
@@ -96,11 +97,15 @@ def _clamp_vel(vx: float, vy: float, vz: float) -> Tuple[float, float, float]:
     return vx, vy, vz
 
 
-def run_scenario_water_rth_divert(log_path: Optional[Path] = None) -> Dict[str, object]:
+def run_scenario_water_rth_divert(
+    log_path: Optional[Path] = None,
+    world_state_path: Optional[Path] = None,
+) -> Dict[str, object]:
     """Past point-of-no-return over rippling water -> veto water, warn pickup, land SAFE_LAND."""
     rng = np.random.default_rng(11)
     cfg = GuardConfig(total_flight_time_s=100.0, reserve_buffer_s=4.0, warn_margin_s=10.0, stage_confirm_frames=2)
     mod = SurfaceGuardModule(home_xyz=(0.0, 0.0, 2.5), cfg=cfg)
+    gate = EventGate(heartbeat_s=5.0)
     dt = 0.2
 
     def terrain(x: float, y: float) -> str:
@@ -127,6 +132,7 @@ def run_scenario_water_rth_divert(log_path: Optional[Path] = None) -> Dict[str, 
     rip_rep = analyze_ripple_frames(ripple_frames, dt_s=0.05, meters_per_px=0.025, cfg=WaterPhysicsConfig())
 
     records: List[dict] = []
+    ws_packets: List[str] = []
     traj: List[Tuple[float, float, float, str]] = []
     saw_no_rth_pickup = False
     saw_water_veto = False
@@ -137,6 +143,16 @@ def run_scenario_water_rth_divert(log_path: Optional[Path] = None) -> Dict[str, 
         t = step * dt
         surf = terrain(pos[0], pos[1])
         dec, _ = mod.step(dt, tuple(pos), lambda s=surf, tt=t: make_patch(s, pos[2], tt, rng))
+        ws = gate.evaluate(
+            flight_id="sim_water_rth_divert",
+            t_mono_s=t,
+            xyz_m=tuple(pos),
+            decision=dec,
+            veto=mod.last_veto,
+            ige=mod.last_ige,
+        )
+        if ws is not None:
+            ws_packets.append(ws.to_json())
         if not dec.hud.rth_possible and dec.hud.pilot_pickup_required:
             saw_no_rth_pickup = True
         if dec.hud.surface_type == SurfaceType.WATER:
@@ -170,6 +186,9 @@ def run_scenario_water_rth_divert(log_path: Optional[Path] = None) -> Dict[str, 
         with open(log_path, "w", encoding="utf-8") as f:
             for r in records:
                 f.write(json.dumps(r) + "\n")
+    if world_state_path is not None:
+        world_state_path.parent.mkdir(parents=True, exist_ok=True)
+        world_state_path.write_text("\n".join(ws_packets) + "\n", encoding="utf-8")
 
     assert rip_rep.ripple_detected is True, "Expected ripple FFT detection over pond"
     assert saw_water_veto is True, "Expected WATER veto over pond"
@@ -183,6 +202,7 @@ def run_scenario_water_rth_divert(log_path: Optional[Path] = None) -> Dict[str, 
         "final_surface": final_surface.value,
         "ripple_regime": rip_rep.depth_regime,
         "ripple_depth_m": rip_rep.depth_m,
+        "event_gate": gate.stats(),
         "traj": traj,
     }
 
@@ -308,7 +328,10 @@ def main() -> None:
     ap.add_argument("--render", action="store_true", help="Render trajectory PNG (requires OpenCV)")
     args = ap.parse_args()
 
-    s1 = run_scenario_water_rth_divert(log_path=args.log_dir / "sim_water_rth_divert.jsonl")
+    s1 = run_scenario_water_rth_divert(
+        log_path=args.log_dir / "sim_water_rth_divert.jsonl",
+        world_state_path=args.log_dir / "sim_world_state_packets.jsonl",
+    )
     traj = s1.pop("traj")
     s2 = run_scenario_wave_off_sinkhole()
     s3 = run_scenario_terminal_branch_perch()
