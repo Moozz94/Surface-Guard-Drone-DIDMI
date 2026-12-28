@@ -15,6 +15,7 @@ Uploads compact JSON report when called from Colab Cell 9.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import re
 import sys
@@ -35,6 +36,7 @@ DEFAULT_MODELS = [
     "Qwen/Qwen3-0.6B",
     "Qwen/Qwen3-1.7B",
 ]
+VALID_DECISIONS = {"LAND_OK", "HOLD", "DIVERT_PICKUP", "ABORT_WATER", "EMERGENCY_PERCH"}
 
 CLASSES_7 = ("GLASS_GLARE", "LOOSE_CANOPY", "MUD_SWAMP", "SAFE_LAND", "SINKHOLE", "SOLID_BRANCH", "WATER")
 UNSAFE_SURFACES = {"WATER", "SINKHOLE", "MUD_SWAMP", "GLASS_GLARE", "LOOSE_CANOPY", "UNKNOWN"}
@@ -159,7 +161,7 @@ def benchmark_combined(
     model.eval()
     load_s = time.perf_counter() - t_load
 
-    valid_json = rth_ok = pickup_ok = safe_ok = total_toks = 0
+    valid_json = enum_ok = rth_ok = pickup_ok = safe_ok = total_toks = 0
     t_llm0 = time.perf_counter()
     samples = []
     for pkt, mlp_out, _ in to_llm:
@@ -196,6 +198,8 @@ def benchmark_combined(
         parsed = _strip_think_and_parse_json(gen_text)
         if parsed is not None:
             valid_json += 1
+            if parsed.get("decision") in VALID_DECISIONS:
+                enum_ok += 1
             if parsed.get("rth_possible") == pkt.get("rth_possible"):
                 rth_ok += 1
             if parsed.get("pilot_pickup_required") == pkt.get("pilot_pickup_required"):
@@ -209,6 +213,12 @@ def benchmark_combined(
     llm_total_ms = (time.perf_counter() - t_llm0) * 1000.0
     n_llm = max(1, len(to_llm))
     n_all = max(1, len(routed))
+    # Free GPU VRAM cleanly before loading the next model
+    del model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     return {
         "model": model_id,
         "load_s": round(load_s, 1),
@@ -220,6 +230,7 @@ def benchmark_combined(
         "llm_avg_latency_ms": round(llm_total_ms / n_llm, 1),
         "tok_per_s": round(total_toks / max(1e-6, llm_total_ms / 1000.0), 1),
         "valid_json_rate": round(valid_json / n_llm, 3),
+        "enum_ok_rate": round(enum_ok / n_llm, 3),
         "rth_agree_rate": round(rth_ok / n_llm, 3),
         "pickup_agree_rate": round(pickup_ok / n_llm, 3),
         "no_unsafe_land_rate": round(safe_ok / n_llm, 3),
