@@ -201,6 +201,8 @@ Locked **2-stage, zero-LLM hot-path** model pair for UAV safe-landing surface ve
 
 ## Visual Overview
 
+![Safe Land Blueprint](assets/06_blueprint_safe_land.jpg)
+![Water Ripple Abort Blueprint](assets/07_blueprint_water_ripple_abort.jpg)
 ![Sensor Wireframe](assets/01_drone_sensor_wireframe.png)
 ![Architecture](assets/04_model_and_safety_architecture.png)
 ![Benchmark](assets/05_v2_benchmark_wireframe.png)
@@ -253,10 +255,10 @@ def main() -> None:
         shutil.rmtree(stage)
     (stage / "assets").mkdir(parents=True, exist_ok=True)
 
-    # Copy wireframe diagrams
+    # Copy wireframe & sci-fi blueprint diagrams (PNG + JPG)
     img_dir = _ROOT / "docs" / "images"
     copied_imgs = []
-    for p in sorted(img_dir.glob("*.png")):
+    for p in sorted(list(img_dir.glob("*.png")) + list(img_dir.glob("*.jpg"))):
         shutil.copy2(p, stage / "assets" / p.name)
         copied_imgs.append(p.name)
 

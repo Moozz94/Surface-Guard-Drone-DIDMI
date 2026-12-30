@@ -45,6 +45,7 @@ decision, hud_frame = guard_mod.step(
 
 ## How the Drone Senses (`2D Wireframe`)
 
+![Safe Flat Ground Touchdown Blueprint](docs/images/06_blueprint_safe_land.jpg)
 ![DIDMI Surface Guard 2D Sensor Sensing Wireframe](docs/images/01_drone_sensor_wireframe.png)
 
 Every landing check fuses **4 sensor cues + flight state** into a normalized 22-element `float32` feature vector (`smart_decision_model.py`):
@@ -66,6 +67,16 @@ Every landing check fuses **4 sensor cues + flight state** into a normalized 22-
 3. **Stage 3 (Pre-Touchdown Solidity & Propwash Test):** Runs 4-frame raw flicker/jitter analysis and gravity-capillary FFT ripple detection **before** touchdown, triggering automatic `WAVE_OFF_CLIMB` and blacklisting the coordinate into `mission_hazards_overlay.jsonl`.
 4. **Water-Before-Sharpness Ordering:** Calm mirror water has Laplacian sharpness near `0`; the water/ripple/low-NIR veto **always runs before** the sharpness gate so mirror water is never misclassified as `ESCALATE_UNCERTAIN`.
 5. **Per-1% Battery & RTH Backtracking:** Keeps `home_xyz` pinned (never evicted from the 12-spot deque), backtracks `path_memory` breadcrumbs on RTH, triggers rescans on each 1% battery drop, diverts to `SAFE_LAND` with pilot pickup warning if `rth_margin <= 0%`, and allows emergency `SOLID_BRANCH` perch only at `<= 3%` battery.
+
+### Surface Sensing Situations (Sci-Fi Blueprints)
+
+| Still Mirror Water + Propwash Ripple (`ABORT_WATER`) | Loose Canopy vs. Solid Wood Branch (`REJECT` / `PERCH OK`) |
+| :---: | :---: |
+| ![Still Mirror Water Propwash Ripple Abort Blueprint](docs/images/07_blueprint_water_ripple_abort.jpg) | ![Loose Canopy vs Solid Branch Blueprint](docs/images/08_blueprint_canopy_vs_branch.jpg) |
+
+| Sinkhole Concavity & Glass Glare (`REJECT`) | RTH Breadcrumbs, NFZ Keep-Out & NLZ (`DIVERT_PICKUP`) |
+| :---: | :---: |
+| ![Sinkhole and Glass Glare Blueprint](docs/images/09_blueprint_sinkhole_glare_hazards.jpg) | ![RTH Breadcrumbs NFZ NLZ Tactical Blueprint](docs/images/10_blueprint_rth_nfz_navigation.jpg) |
 
 ---
 
