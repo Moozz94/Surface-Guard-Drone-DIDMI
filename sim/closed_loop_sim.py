@@ -2,19 +2,22 @@
 Closed-loop CPU drone simulation & safety verifier for DIDMI Surface Guard.
 Pure NumPy + stdlib (optional OpenCV PNG map output via --render).
 
-Runs 3 deterministic safety scenarios against the real SurfaceGuardModule:
+Runs 4 deterministic safety scenarios against the real SurfaceGuardModule:
   1. water_ripple_rth_divert   : Far past point-of-no-return over rippling water ->
                                  ripple veto, abort RTH, warn pilot pickup, land on SAFE_LAND.
   2. wave_off_hazard_blacklist : Unexpected SINKHOLE during descent -> WAVE_OFF_CLIMB,
                                  blacklist hazard, relocate & land on solid ground.
   3. terminal_1pct_branch_perch: 1.2% battery over LOOSE_CANOPY near SOLID_BRANCH ->
                                  reject canopy, center on solid branch, IMU contact disarm.
+  4. manual_nfz_nlz_guard      : Loads runs/head_manual_zones.jsonl into OfflineMapPrior ->
+                                 verifies NLZ blocks descent (fly-over ok) and NFZ repels drone out.
 
 All internal units SI (m, s, m/s, m/s^2). Writes trace logs under `runs/` (gitignored).
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import math
 import sys
@@ -28,9 +31,12 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from arbiter.safety_arbiter import SafetyArbiter
 from battery_rth_guard import GuardConfig
 from contracts import LandingAction, SurfaceType
 from flight_loop_hook import SurfaceGuardModule
+from heads import DirectionHead, LandingHead, ManeuverabilityHead, MovabilityHead
+from offline_map_prior import OfflineMapPrior
 from water_physics import WaterPhysicsConfig, analyze_ripple_frames
 from world_state import EventGate
 
@@ -299,6 +305,106 @@ def run_scenario_terminal_branch_perch() -> Dict[str, object]:
     }
 
 
+def _load_manual_zones(zones_file: Optional[Path]) -> Tuple[OfflineMapPrior, str, int]:
+    mp = OfflineMapPrior()
+    if zones_file is not None and zones_file.exists():
+        loaded = mp.load_manual_zones_jsonl(zones_file)
+        if loaded > 0:
+            return mp, str(zones_file), loaded
+    mp.add_no_fly_zone("tower_1", (20.0, 0.0), 3.0, reason="Radio tower")
+    mp.add_no_land_zone("roof_pad", (5.0, 0.0), 2.5, reason="Private helipad")
+    return mp, "fixture", 2
+
+
+def run_scenario_manual_nfz_nlz(zones_file: Optional[Path] = None) -> Dict[str, object]:
+    """Verify Head-Unit manual NLZ (block descent) & NFZ (keep-out repulsion) in closed loop."""
+    rng = np.random.default_rng(44)
+    mp, zones_source, zones_loaded = _load_manual_zones(zones_file)
+    manual = mp.list_manual_zones()
+    nlz_zones = [z for z in manual if z.kind == "NO_LAND_ZONE"]
+    nfz_zones = [z for z in manual if z.kind == "NO_FLY_ZONE"]
+    assert nlz_zones and nfz_zones, "Need at least one NO_LAND_ZONE and one NO_FLY_ZONE"
+    nlz, nfz = nlz_zones[0], nfz_zones[0]
+
+    cfg = GuardConfig(total_flight_time_s=600.0, reserve_buffer_s=10.0, warn_margin_s=20.0)
+    mod = SurfaceGuardModule(home_xyz=(0.0, 0.0, 2.0), cfg=cfg)
+    mod.guard.set_battery_pct(80.0)
+    landing_head = LandingHead()
+    direction_head = DirectionHead()
+    arbiter = SafetyArbiter()
+    env = MovabilityHead().predict(battery_pct=80.0)
+    m_clear = ManeuverabilityHead().predict(5.0, 5.0, 5.0)
+    # Request a mild descent to verify NLZ and NFZ both clamp vz >= 0.0
+    m_descend = replace(m_clear, avoid_vz_mps=-0.5, reason="Test descent command")
+    dt = 0.2
+
+    # 1. Inside NO_LAND_ZONE over SAFE_LAND: fly-over allowed, landing & descent blocked
+    nlz_pos = (nlz.center_xy[0], nlz.center_xy[1], 2.0)
+    q_nlz = mp.query(*nlz_pos)
+    dec_nlz, _ = mod.step(
+        dt, nlz_pos, lambda: make_patch("SAFE_LAND", nlz_pos[2], 0.0, rng),
+        in_no_land_zone=q_nlz.in_no_land_zone, in_no_fly_zone=q_nlz.in_no_fly_zone,
+    )
+    assert mod.last_report is not None and mod.last_veto is not None
+    l_nlz = landing_head.predict(
+        mod.last_report, mod.last_veto, battery_pct=dec_nlz.hud.battery_pct,
+        hazard_warning=dec_nlz.hazard_warning,
+        in_no_land_zone=q_nlz.in_no_land_zone, in_no_fly_zone=q_nlz.in_no_fly_zone,
+    )
+    d_nlz = direction_head.predict(nlz_pos, (nlz_pos[0] + 10.0, nlz_pos[1], nlz_pos[2]))
+    cmd_nlz = arbiter.arbitrate(dec_nlz, l_nlz, d_nlz, m_descend, env, map_prior=q_nlz)
+    assert q_nlz.in_no_land_zone is True
+    assert l_nlz.decision == "REJECT_HAZARD"
+    assert cmd_nlz.source == "ARBITER_NOMINAL"
+    assert cmd_nlz.vz >= 0.0, f"NLZ allowed descent: {cmd_nlz}"
+
+    # 2. Inside NO_FLY_ZONE: keep-out repulsion pushes drone outside the zone
+    nfz_z = max(nfz.min_alt_m + 0.5, min(nfz.max_alt_m - 0.5, 2.0))
+    pos = [nfz.center_xy[0] + min(0.5 * nfz.radius_m, 1.0), nfz.center_xy[1], nfz_z]
+    escaped_step = None
+    saw_keep_out = False
+    for step in range(40):
+        q_nfz = mp.query(pos[0], pos[1], pos[2])
+        dec_nfz, _ = mod.step(
+            dt, tuple(pos), lambda: make_patch("SAFE_LAND", pos[2], step * dt, rng),
+            in_no_land_zone=q_nfz.in_no_land_zone, in_no_fly_zone=q_nfz.in_no_fly_zone,
+        )
+        assert mod.last_report is not None and mod.last_veto is not None
+        l_nfz = landing_head.predict(
+            mod.last_report, mod.last_veto, battery_pct=dec_nfz.hud.battery_pct,
+            hazard_warning=dec_nfz.hazard_warning,
+            in_no_land_zone=q_nfz.in_no_land_zone, in_no_fly_zone=q_nfz.in_no_fly_zone,
+        )
+        d_nfz = direction_head.predict(tuple(pos), (nfz.center_xy[0], nfz.center_xy[1], pos[2]))
+        cmd_nfz = arbiter.arbitrate(dec_nfz, l_nfz, d_nfz, m_descend, env, map_prior=q_nfz)
+        if step == 0:
+            assert q_nfz.in_no_fly_zone is True
+            assert l_nfz.decision == "REJECT_HAZARD"
+            assert cmd_nfz.source == "ARBITER_NFZ_KEEP_OUT"
+            assert cmd_nfz.vz >= 0.0
+            saw_keep_out = True
+        vx, vy, vz = _clamp_vel(cmd_nfz.vx, cmd_nfz.vy, cmd_nfz.vz)
+        pos[0] += vx * dt
+        pos[1] += vy * dt
+        pos[2] = max(MIN_ALT_M, min(MAX_ALT_M, pos[2] + vz * dt))
+        if not mp.query(pos[0], pos[1], pos[2]).in_no_fly_zone:
+            escaped_step = step + 1
+            break
+
+    assert saw_keep_out is True
+    assert escaped_step is not None, "Drone did not exit manual NO_FLY_ZONE within 40 steps"
+    return {
+        "scenario": "manual_nfz_nlz_guard",
+        "zones_source": zones_source,
+        "zones_loaded": zones_loaded,
+        "nlz_name": nlz.name,
+        "nfz_name": nfz.name,
+        "nlz_blocked_descent": True,
+        "nfz_escaped_in_steps": escaped_step,
+        "final_xyz_m": [round(v, 2) for v in pos],
+    }
+
+
 def _render_map(traj: List[Tuple[float, float, float, str]], out_png: Path) -> None:
     try:
         import cv2
@@ -326,6 +432,7 @@ def _render_map(traj: List[Tuple[float, float, float, str]], out_png: Path) -> N
 def main() -> None:
     ap = argparse.ArgumentParser(description="Closed-loop DIDMI Surface Guard simulation suite")
     ap.add_argument("--log-dir", type=Path, default=_ROOT / "runs", help="Folder for JSONL traces")
+    ap.add_argument("--zones-file", type=Path, default=_ROOT / "runs" / "head_manual_zones.jsonl", help="Manual NFZ/NLZ JSONL")
     ap.add_argument("--render", action="store_true", help="Render trajectory PNG (requires OpenCV)")
     args = ap.parse_args()
 
@@ -336,12 +443,13 @@ def main() -> None:
     traj = s1.pop("traj")
     s2 = run_scenario_wave_off_sinkhole()
     s3 = run_scenario_terminal_branch_perch()
+    s4 = run_scenario_manual_nfz_nlz(zones_file=args.zones_file)
 
-    for res in (s1, s2, s3):
+    for res in (s1, s2, s3, s4):
         print("PASS:", json.dumps(res))
     if args.render:
         _render_map(traj, args.log_dir / "sim_water_rth_map.png")
-    print(f"ALL 3 CLOSED-LOOP SCENARIOS PASSED | trace -> {args.log_dir / 'sim_water_rth_divert.jsonl'}")
+    print(f"ALL 4 CLOSED-LOOP SCENARIOS PASSED | trace -> {args.log_dir / 'sim_water_rth_divert.jsonl'}")
 
 
 if __name__ == "__main__":

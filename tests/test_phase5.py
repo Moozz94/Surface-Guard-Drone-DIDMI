@@ -139,3 +139,19 @@ def test_head_unit_manual_nfz_and_nlz_enforcement():
         assert mp2.load_manual_zones_jsonl(p) == 2
         assert mp2.query(21.0, 0.0, z=2.0).in_no_fly_zone is True
         assert mp2.query(5.0, 0.0, z=2.0).in_no_land_zone is True
+
+
+def test_closed_loop_sim_manual_nfz_nlz_scenario():
+    from sim.closed_loop_sim import run_scenario_manual_nfz_nlz
+
+    with tempfile.TemporaryDirectory() as td:
+        zfile = Path(td) / "head_manual_zones.jsonl"
+        mp = OfflineMapPrior()
+        mp.add_no_fly_zone("nfz_test", (12.0, 3.0), 3.0, reason="Test tower")
+        mp.add_no_land_zone("nlz_test", (4.0, -1.0), 2.5, reason="Test pad")
+        mp.save_manual_zones_jsonl(zfile)
+
+        res = run_scenario_manual_nfz_nlz(zones_file=zfile)
+        assert res["zones_loaded"] == 2
+        assert res["nlz_blocked_descent"] is True
+        assert res["nfz_escaped_in_steps"] >= 1

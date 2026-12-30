@@ -80,6 +80,19 @@ Every landing check fuses **4 sensor cues + flight state** into a normalized 22-
 
 ---
 
+## Added in `v1.0.1`: Warning System & Manual NFZ / NLZ Wiring
+
+| 7-Tier Warning System, `EventGate` & Operator HUD | Head-Unit Manual NFZ / NLZ Closed-Loop Guard |
+| :---: | :---: |
+| ![Warning System 7-Tier Escalation Blueprint](docs/images/11_blueprint_warning_alert_system.jpg) | ![Manual NFZ and NLZ Guard Closed-Loop Blueprint](docs/images/12_blueprint_manual_nfz_nlz_cli.jpg) |
+
+- **Warning & Alert System (`contracts.py`, `battery_rth_guard.py`, `ui_hud.py`, `world_state.py`):** 7 escalating `AlertLevel` tiers (`NOMINAL` → `PREDICTION_UNCERTAIN` → `LOW_BATTERY_WARN` → `RTH_ACTIVE` → `SAFE_LAND_DIVERT` → `CRITICAL_PERCH_SEARCH` → `TERMINAL_PERCH`), deduplicated `HazardZoneRecord` logging (`export_hazard_zones_jsonl()`), pilot-pickup warnings when `rth_margin <= 0%`, `EventGate` edge-triggered telemetry/reasoning packets, and OpenCV + CLI HUD readouts.
+- **Head-Unit Manual NFZ / NLZ Manager & Closed-Loop Enforcement (`head_unit_zones.py`, `offline_map_prior.py`, `sim/closed_loop_sim.py`):**
+  - Manage zones with `python head_unit_zones.py add-nfz / add-nlz / list / remove` (persists to `runs/head_manual_zones.jsonl`).
+  - `sim/closed_loop_sim.py` now loads `--zones-file` (default `runs/head_manual_zones.jsonl`) and runs Scenario 4 (`manual_nfz_nlz_guard`) through `SurfaceGuardModule.step()` → `LandingHead.predict()` → `SafetyArbiter.arbitrate()`, verifying NLZ blocks descent (`vz >= 0.0`, fly-over ok) and NFZ triggers `ARBITER_NFZ_KEEP_OUT` repulsion (`tower_1` escaped in 5 steps).
+
+---
+
 ## Locked 2-Stage Architecture (Zero-LLM Hot Path)
 
 ![Locked 2-Stage Zero-LLM Architecture & Outer Safety Gates](docs/images/04_model_and_safety_architecture.png)
@@ -134,7 +147,7 @@ Every landing check fuses **4 sensor cues + flight state** into a normalized 22-
 | `P004` / `wiki_val` / `traps_val` accuracy | `0.945` / `0.917` / `1.000` | `0.943` / **`0.941`** / **`1.000`** |
 | `SmartDecisionMLP` INT8 drop vs FP32 / ECE | `0.0000` / `0.0137` | **`0.0000` / `0.0128`** (`diff=7.45e-7`) |
 
-- **Local verification:** `pytest -v` → **29 passed**, `sim/closed_loop_sim.py` → **all 3 closed-loop scenarios passed**.
+- **Local verification:** `pytest -v` → **30 passed**, `sim/closed_loop_sim.py` → **all 4 closed-loop scenarios passed**.
 
 ---
 
@@ -184,4 +197,4 @@ python training/package_hf_release.py --build-zip --upload
 | `training/package_hf_release.py` | Builds release bundle zip, SHA256 manifest, Model Card & uploads to HF |
 | `docs/generate_wireframe_diagrams.py`, `docs/images/` | Reproducible 2D wireframe diagram generator & 5 PNG assets |
 | `docs/HF_PACKAGING.md` | Model & dataset packaging + license guide for Hugging Face |
-| `sim/closed_loop_sim.py`, `tests/` | Closed-loop CPU sim & 29-test verification suite |
+| `sim/closed_loop_sim.py`, `tests/` | 4-scenario closed-loop CPU sim (incl. manual NFZ/NLZ) & 30-test verification suite |
