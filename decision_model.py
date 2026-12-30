@@ -1,4 +1,9 @@
 """
+DEPRECATED (legacy 16-feature, 3-class hot-path MLP):
+Use `smart_decision_model.py` (22-feature, 7-action `SmartDecisionMLP`) and
+`surface_guard_runtime.load_final_surface_guard_models()` for production runtime.
+Kept intact solely for backwards compatibility with legacy unit tests.
+
 Ultra-small (<5 KB) pure-NumPy RGB+Depth Decision Model with INT8 weight quantization.
 Zero external deps beyond NumPy — portable across Pi 5 CPU, Hailo host CPU, RK3588 CPU, C/Rust.
 

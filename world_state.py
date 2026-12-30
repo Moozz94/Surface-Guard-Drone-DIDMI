@@ -61,6 +61,9 @@ class WorldState:
     save_raw_frame: bool
     needs_reasoning: bool
     trigger_reasons: Tuple[str, ...]
+    depth_std_m: float = 0.0
+    slope_deg: float = 0.0
+    nir_mean: float = 0.5
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"))
@@ -198,6 +201,9 @@ class EventGate:
             save_raw_frame=save_raw,
             needs_reasoning=needs_reasoning,
             trigger_reasons=all_reasons,
+            depth_std_m=round(report.depth_std_m, 4) if report is not None else 0.0,
+            slope_deg=round(report.slope_deg, 2) if report is not None else 0.0,
+            nir_mean=round(report.nir_mean, 3) if report is not None else 0.5,
         )
 
     def stats(self) -> dict:

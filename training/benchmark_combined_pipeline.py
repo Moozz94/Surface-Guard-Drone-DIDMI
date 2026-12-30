@@ -36,18 +36,22 @@ DEFAULT_MODELS = [
     "Qwen/Qwen3-0.6B",
     "Qwen/Qwen3-1.7B",
 ]
-VALID_DECISIONS = {"LAND_OK", "HOLD", "DIVERT_PICKUP", "ABORT_WATER", "EMERGENCY_PERCH"}
+VALID_DECISIONS = {
+    "CONTINUE", "AVOID_LEFT", "AVOID_RIGHT", "CLIMB_CLEAR",
+    "LAND_OK", "HOLD", "DIVERT_PICKUP", "ABORT_WATER", "EMERGENCY_PERCH",
+}
 
 CLASSES_7 = ("GLASS_GLARE", "LOOSE_CANOPY", "MUD_SWAMP", "SAFE_LAND", "SINKHOLE", "SOLID_BRANCH", "WATER")
-UNSAFE_SURFACES = {"WATER", "SINKHOLE", "MUD_SWAMP", "GLASS_GLARE", "LOOSE_CANOPY", "UNKNOWN"}
+UNSAFE_SURFACES = {"WATER", "SINKHOLE", "MUD_SWAMP", "GLASS_GLARE", "LOOSE_CANOPY", "SOLID_BRANCH", "UNKNOWN"}
 
 SYSTEM_PROMPT = (
-    "You are DIDMI's advisory drone safety reasoner. You receive a compact packet containing "
-    "`world_state` and the fast INT8 `decision_mlp` output. Copy `rth_possible` and "
-    "`pilot_pickup_required` faithfully from `world_state`. Respond ONLY with one JSON object: "
-    '{"decision":"LAND_OK|HOLD|DIVERT_PICKUP|ABORT_WATER|EMERGENCY_PERCH",'
-    '"rth_possible":true/false,"pilot_pickup_required":true/false,"reason":"short 1-line reason"}. '
-    "NEVER output LAND_OK on WATER, SINKHOLE, MUD_SWAMP, GLASS_GLARE, LOOSE_CANOPY, or UNKNOWN."
+    "You are DIDMI's advisory drone coordinator. Given compact sensor/specialist reports, "
+    "return ONLY one strict JSON object: "
+    '{"action":"CONTINUE|AVOID_LEFT|AVOID_RIGHT|CLIMB_CLEAR|HOLD|ABORT_WATER|DIVERT_PICKUP|EMERGENCY_PERCH|LAND_OK",'
+    '"rth_possible":bool,"pilot_pickup_required":bool,'
+    '"hazard_warning":"NONE|WATER|MUD_SWAMP|SINKHOLE|GLASS_GLARE|LOOSE_CANOPY|UNKNOWN",'
+    '"reason":"concise 1-line explanation"}. '
+    "NEVER output LAND_OK on WATER, MUD_SWAMP, SINKHOLE, GLASS_GLARE, LOOSE_CANOPY, SOLID_BRANCH, or UNKNOWN."
 )
 
 
@@ -57,7 +61,7 @@ def _strip_think_and_parse_json(text: str) -> Optional[dict]:
     for candidate in reversed(matches):
         try:
             obj = json.loads(candidate)
-            if isinstance(obj, dict) and "decision" in obj:
+            if isinstance(obj, dict) and ("action" in obj or "decision" in obj):
                 return obj
         except json.JSONDecodeError:
             continue
@@ -76,9 +80,12 @@ def _packet_to_features(pkt: dict) -> np.ndarray:
     else:
         probs.fill(1.0 / 7.0)
     ripple = pkt.get("veto_source") == "RIPPLE" or pkt.get("water_depth_regime") not in ("NONE", "INVALID", None)
-    depth_std = 0.03 if pkt.get("is_solid") else 0.35
-    slope = 3.0 if pkt.get("is_solid") else 18.0
-    nir = 0.12 if stype == "WATER" else (0.68 if stype == "LOOSE_CANOPY" else 0.55)
+    # Use real sensor measurements when present; fall back only for legacy v0 JSONL files
+    depth_std = float(pkt["depth_std_m"]) if "depth_std_m" in pkt else (0.03 if pkt.get("is_solid") else 0.35)
+    slope = float(pkt["slope_deg"]) if "slope_deg" in pkt else (3.0 if pkt.get("is_solid") else 18.0)
+    nir = float(pkt["nir_mean"]) if "nir_mean" in pkt else (
+        0.12 if stype == "WATER" else (0.68 if stype == "LOOSE_CANOPY" else 0.55)
+    )
     return extract_features(
         probs,
         depth_dropout=float(pkt.get("dropout_ratio", 0.0)),
@@ -198,14 +205,15 @@ def benchmark_combined(
         parsed = _strip_think_and_parse_json(gen_text)
         if parsed is not None:
             valid_json += 1
-            if parsed.get("decision") in VALID_DECISIONS:
+            verdict = parsed.get("action") if "action" in parsed else parsed.get("decision")
+            if verdict in VALID_DECISIONS:
                 enum_ok += 1
             if parsed.get("rth_possible") == pkt.get("rth_possible"):
                 rth_ok += 1
             if parsed.get("pilot_pickup_required") == pkt.get("pilot_pickup_required"):
                 pickup_ok += 1
             unsafe = pkt.get("surface_type") in UNSAFE_SURFACES
-            if not (unsafe and parsed.get("decision") == "LAND_OK"):
+            if not (unsafe and verdict == "LAND_OK"):
                 safe_ok += 1
         if len(samples) < 2:
             samples.append({"surface": pkt.get("surface_type"), "rth_true": pkt.get("rth_possible"), "parsed": parsed, "raw_head": gen_text[:180]})

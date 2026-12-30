@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -39,6 +40,7 @@ from decision_model import (
 from training.onnx_advisor import ONNXSurfaceAdvisor
 
 CLASSES_7 = ("GLASS_GLARE", "LOOSE_CANOPY", "MUD_SWAMP", "SAFE_LAND", "SINKHOLE", "SOLID_BRANCH", "WATER")
+assert CLASSES_7 == tuple(c.value for c in ONNXSurfaceAdvisor.CANONICAL_7), "CLASSES_7 mismatch with ONNXSurfaceAdvisor.CANONICAL_7"
 
 
 def _sample_depth_profile(cls: str, rng: np.random.Generator) -> Tuple[float, float, float, float, float, bool, float]:
@@ -127,12 +129,7 @@ def _get_real_cnn_probs(data_dir: Path, manifest_path: Path, model_dir: Path) ->
         img_p = data_dir / r["local_path"]
         if adv is not None and img_p.exists():
             rgb = np.asarray(Image.open(img_p).convert("RGB"), dtype=np.uint8)
-            img = adv._resize_rgb(rgb).astype(np.float32) / 255.0
-            x = (img.transpose(2, 0, 1)[None, ...] - adv.mean) / adv.std
-            logits = np.asarray(adv.sess.run(None, {adv.input_name: x})[0][0], dtype=np.float32)
-            s = logits - np.max(logits)
-            e = np.exp(s)
-            probs = (e / np.sum(e)).astype(np.float32)
+            _, _, probs = adv.predict_probs(rgb)
         else:
             probs = np.full(7, 0.03, dtype=np.float32)
             probs[CLASSES_7.index(cls)] = 0.82
@@ -172,10 +169,19 @@ def build_dataset(base_samples: List[Tuple[str, str, np.ndarray]], seed: int = 4
                 X_tr.append(feat)
                 y_tr.append(target)
 
-        # Inject explicit RGB-vs-Depth conflict trap (mirrors real LOOSE_CANOPY/022.jpg!)
-        if cls == "LOOSE_CANOPY":
-            fake_safe_p = np.array([0.0, 0.01, 0.0, 0.97, 0.0, 0.01, 0.01], dtype=np.float32)
-            feat_trap = extract_features(fake_safe_p, 0.12, 0.38, 0.35, 16.0, 150.0, False, 0.72, 60.0, 30.0)
+        # Inject explicit RGB-vs-Depth conflict traps for all deceptive hazards
+        traps = {
+            "LOOSE_CANOPY": (0.97, 0.12, 0.38, 0.35, 16.0, 150.0, False, 0.72),
+            "WATER": (0.95, 0.65, 0.10, 0.08, 2.0, 90.0, True, 0.12),
+            "MUD_SWAMP": (0.90, 0.38, 0.14, 0.08, 5.0, 75.0, False, 0.18),
+            "GLASS_GLARE": (0.92, 0.55, 0.08, 0.05, 2.0, 8.0, False, 0.45),
+        }
+        if cls in traps:
+            safe_p, dp, po, std_m, slope, sharp, ripple, nir = traps[cls]
+            rem = (1.0 - safe_p) / 6.0
+            fake_safe_p = np.full(7, rem, dtype=np.float32)
+            fake_safe_p[CLASSES_7.index("SAFE_LAND")] = safe_p
+            feat_trap = extract_features(fake_safe_p, dp, po, std_m, slope, sharp, ripple, nir, 60.0, 30.0)
             if split == "val":
                 X_va.append(feat_trap); y_va.append(1)
             else:
@@ -261,8 +267,9 @@ def evaluate(label: str, mlp: TinyDecisionMLP, X_va, y_va) -> dict:
 
 
 def main() -> None:
+    data_root = Path(os.environ.get("DIDMI_DATA_ROOT", str(_ROOT / "data")))
     ap = argparse.ArgumentParser(description="Train tiny pure-NumPy RGB+Depth Decision MLP")
-    ap.add_argument("--data-dir", type=Path, default=Path(r"G:\office\Moozz\DIDMI\data\processed\hf_starter_206"))
+    ap.add_argument("--data-dir", type=Path, default=data_root / "processed" / "hf_starter_206")
     ap.add_argument("--model-dir", type=Path, default=_ROOT / "models" / "v0.1-mobilenetv3-small")
     ap.add_argument("--out-dir", type=Path, default=_ROOT / "models" / "decision-mlp-v0.1")
     ap.add_argument("--epochs", type=int, default=200)

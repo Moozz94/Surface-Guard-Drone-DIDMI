@@ -63,10 +63,12 @@ class SurfaceDetector:
         self.water_cfg = water_cfg or WaterPhysicsConfig()
         self._prev_gray: Optional[np.ndarray] = None
         self._prev_depth: Optional[np.ndarray] = None
+        self.last_ripple: Optional[RippleReport] = None
 
     def reset_temporal(self) -> None:
         self._prev_gray = None
         self._prev_depth = None
+        self.last_ripple = None
 
     def stage_for_altitude(self, altitude_m: float, descending: bool) -> DescentStage:
         if not descending:
@@ -87,18 +89,34 @@ class SurfaceDetector:
         dt_s: Optional[float] = None,
         meters_per_px: Optional[float] = None,
     ) -> SurfaceReport:
-        """Fuse multiple fresh RGB+Depth captures (median depth) and optional ripple FFT."""
+        """Fuse multiple fresh RGB+Depth captures while preserving burst propwash flicker & FFT ripples."""
+        self.last_ripple = None
         if len(rgb_frames) == 1:
             nir0 = nir_frames[0] if nir_frames else None
             return self.analyze(rgb_frames[0], depth_frames[0], nir0, altitude_m, stage)
 
+        grays = [
+            (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]).astype(np.float32) / 255.0
+            for f in rgb_frames
+        ]
+
+        # Measure raw burst temporal instability BEFORE median fusion can smooth it out
+        burst_rgb_flicker = 0.0
+        burst_depth_jitter = 0.0
+        for i in range(1, len(grays)):
+            if grays[i].shape == grays[i - 1].shape:
+                burst_rgb_flicker = max(burst_rgb_flicker, float(np.mean(np.abs(grays[i] - grays[i - 1]))))
+            d0 = depth_frames[i - 1].astype(np.float32)
+            d1 = depth_frames[i].astype(np.float32)
+            if d0.shape == d1.shape:
+                both = np.isfinite(d0) & np.isfinite(d1) & (d0 > 0.05) & (d1 > 0.05)
+                if int(np.sum(both)) >= 16:
+                    burst_depth_jitter = max(burst_depth_jitter, float(np.mean(np.abs(d1[both] - d0[both]))))
+
         ripple: Optional[RippleReport] = None
         if dt_s is not None and meters_per_px is not None and len(rgb_frames) >= 4:
-            grays = [
-                (0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]).astype(np.float32) / 255.0
-                for f in rgb_frames
-            ]
             ripple = analyze_ripple_frames(grays, dt_s, meters_per_px, self.water_cfg)
+        self.last_ripple = ripple
 
         fused_rgb = np.median(np.stack(rgb_frames, axis=0), axis=0).astype(np.uint8)
         with warnings.catch_warnings():
@@ -107,7 +125,13 @@ class SurfaceDetector:
         fused_nir = None
         if nir_frames and all(f is not None for f in nir_frames):
             fused_nir = np.median(np.stack(nir_frames, axis=0), axis=0).astype(np.float32)
-        return self.analyze(fused_rgb, fused_depth, fused_nir, altitude_m, stage, ripple=ripple)
+
+        return self.analyze(
+            fused_rgb, fused_depth, fused_nir, altitude_m, stage,
+            ripple=ripple,
+            burst_rgb_flicker=burst_rgb_flicker,
+            burst_depth_jitter=burst_depth_jitter,
+        )
 
     def analyze(
         self,
@@ -117,9 +141,17 @@ class SurfaceDetector:
         altitude_m: float,
         stage: DescentStage = DescentStage.CRUISE,
         ripple: Optional[RippleReport] = None,
+        burst_rgb_flicker: float = 0.0,
+        burst_depth_jitter: float = 0.0,
     ) -> SurfaceReport:
         sharpness_var = compute_image_sharpness(rgb_patch)
-        rep = self._analyze_core(rgb_patch, depth_patch, nir_patch, altitude_m, stage, ripple)
+        if ripple is not None:
+            self.last_ripple = ripple
+        rep = self._analyze_core(
+            rgb_patch, depth_patch, nir_patch, altitude_m, stage, ripple,
+            burst_rgb_flicker=burst_rgb_flicker,
+            burst_depth_jitter=burst_depth_jitter,
+        )
         return replace(rep, sharpness_var=sharpness_var)
 
     def _analyze_core(
@@ -130,6 +162,8 @@ class SurfaceDetector:
         altitude_m: float,
         stage: DescentStage = DescentStage.CRUISE,
         ripple: Optional[RippleReport] = None,
+        burst_rgb_flicker: float = 0.0,
+        burst_depth_jitter: float = 0.0,
     ) -> SurfaceReport:
         rgb_f = rgb_patch.astype(np.float32) / 255.0
         r, g, b = rgb_f[..., 0], rgb_f[..., 1], rgb_f[..., 2]
@@ -184,6 +218,10 @@ class SurfaceDetector:
         self._prev_gray = gray.copy()
         self._prev_depth = depth.copy()
 
+        # Combine single-step temporal diff with multi-frame burst flicker/jitter
+        rgb_flicker = max(rgb_flicker, float(burst_rgb_flicker))
+        depth_jitter = max(depth_jitter, float(burst_depth_jitter))
+
         propwash_unstable = (
             stage == DescentStage.STAGE_3_SOLIDITY
             and (rgb_flicker >= self.cfg.propwash_rgb_flicker or depth_jitter >= self.cfg.propwash_depth_jitter)
@@ -195,6 +233,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.GLASS_GLARE, stage, 0.90, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, "Specular glass/mirror glare",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (B) Water (spectral/dropout, Stage 3 propwash ripple, or FFT ripple report)
@@ -219,6 +258,7 @@ class SurfaceDetector:
                 SurfaceType.WATER, stage, 0.92, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, why,
                 water_depth_est_m=w_depth, water_depth_regime=w_regime,
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (C) Sinkhole concavity
@@ -229,6 +269,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.SINKHOLE, stage, 0.88, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, f"Concave sinkhole ({concavity_m:.2f}m drop)",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (D) Solid Wood Branch vs. Loose Porous Canopy (critical for perch safety)
@@ -240,10 +281,12 @@ class SurfaceDetector:
                 return self._rep(
                     SurfaceType.LOOSE_CANOPY, stage, 0.86, False, False, False, 0, 0.1,
                     (0.0, 0.0), dropout, porosity, "Branch/foliage flexed under propwash — fall-through risk",
+                    depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
                 )
             return self._rep(
                 SurfaceType.SOLID_BRANCH, stage, 0.88, True, False, True, 2, branch_score,
                 branch_offset, dropout, porosity, f"Verified rigid wood branch (solidity={branch_score:.2f})",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # Loose leafy canopy (high green/NIR or high through-hole porosity -> DO NOT LAND)
@@ -255,6 +298,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.LOOSE_CANOPY, stage, 0.88, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, f"Porous foliage canopy (fall-through risk, porosity={porosity:.2f})",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (E) Mud / Swamp
@@ -267,6 +311,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.MUD_SWAMP, stage, 0.84, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, "Dark wet mud/swamp",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (F) Stage 3 non-rigid shift
@@ -274,6 +319,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.UNKNOWN, stage, 0.40, False, False, False, 0, 0.0,
                 (0.0, 0.0), dropout, porosity, "Surface shifted under propwash",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (G) Solid Flat Dry Land (Priority 1 — straightforward landing)
@@ -292,6 +338,7 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.SAFE_LAND, stage, solidity, True, True, True, 3, solidity,
                 (0.0, 0.0), dropout, porosity, f"Verified solid flat land ({stage.value})",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         # (H) Solid Dry Rough Ground (Priority 3 fallback)
@@ -300,11 +347,13 @@ class SurfaceDetector:
             return self._rep(
                 SurfaceType.UNSAFE_ROUGH, stage, 0.76, True, False, True, 1, solidity,
                 (0.0, 0.0), dropout, porosity, f"Solid rough terrain (slope={slope_deg:.1f}deg)",
+                depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
             )
 
         return self._rep(
             SurfaceType.UNKNOWN, stage, 0.30, False, False, False, 0, 0.0,
             (0.0, 0.0), dropout, porosity, "Unreliable surface reading",
+            depth_std_m=depth_std, slope_deg=slope_deg, nir_mean=nir_mean,
         )
 
     def _find_solid_wood_branch(
@@ -319,9 +368,11 @@ class SurfaceDetector:
         altitude_m: float,
     ) -> Tuple[bool, float, Tuple[float, float]]:
         """
-        Detect a rigid, non-porous wooden branch wide enough for drone skids.
-        Wood bark = warm brown/gray (low green excess), moderate NIR (0.26..0.58),
-        tight unimodal depth with zero deep through-holes.
+        Detect a rigid, elevated wooden branch wide enough for drone skids.
+        Rejects continuous brown soil/rock hillsides (UNSAFE_ROUGH) by requiring:
+          1) wood pixels do not blanket the whole frame (global wood ratio <= 0.78), and
+          2) branch pixels stand proud (closer to drone by >= 0.25m) above surrounding
+             non-wood background (foliage/ground drop-off).
         """
         if not np.any(valid):
             return False, 0.0, (0.0, 0.0)
@@ -341,8 +392,19 @@ class SurfaceDetector:
             & (nir <= 0.58)
         )
 
-        # Guard: if the entire frame is uniform flat dry soil/ground, don't mislabel as a branch
-        if float(np.mean(wood_mask)) > 0.85 and float(np.std(depth[valid])) <= self.cfg.stage1_max_std_m:
+        # Guard 1: Continuous brown soil/rock hillside (flat OR sloped) is NOT a tree branch
+        global_wood_ratio = float(np.mean(wood_mask))
+        if global_wood_ratio > 0.78 or global_wood_ratio < 0.08:
+            return False, 0.0, (0.0, 0.0)
+
+        # Guard 2: Branch must be elevated above surrounding non-wood background (foliage/air gap)
+        bg_mask = valid & (~wood_mask)
+        if int(np.sum(bg_mask)) < 16 or int(np.sum(wood_mask)) < 16:
+            return False, 0.0, (0.0, 0.0)
+        wood_med_d = float(np.median(depth[wood_mask]))
+        bg_med_d = float(np.median(depth[bg_mask]))
+        # Smaller depth = closer to drone (higher elevation)
+        if (bg_med_d - wood_med_d) < 0.25:
             return False, 0.0, (0.0, 0.0)
 
         best_score = 0.0
@@ -426,7 +488,8 @@ class SurfaceDetector:
         safe_norm: bool, safe_perch: bool, prio: int, solidity: float,
         offset: Tuple[float, float], dropout: float, porosity: float, reason: str,
         sharpness_var: float = 0.0, water_depth_est_m: Optional[float] = None,
-        water_depth_regime: str = "NONE",
+        water_depth_regime: str = "NONE", depth_std_m: float = 0.0,
+        slope_deg: float = 0.0, nir_mean: float = 0.5,
     ) -> SurfaceReport:
         return SurfaceReport(
             surface_type=stype, stage=stage, confidence=conf, is_solid=is_solid,
@@ -434,5 +497,6 @@ class SurfaceDetector:
             perch_priority=prio, solidity_score=solidity, target_offset_xy=offset,
             dropout_ratio=dropout, porosity_ratio=porosity, reason=reason,
             sharpness_var=sharpness_var, water_depth_est_m=water_depth_est_m,
-            water_depth_regime=water_depth_regime,
+            water_depth_regime=water_depth_regime, depth_std_m=depth_std_m,
+            slope_deg=slope_deg, nir_mean=nir_mean,
         )

@@ -370,3 +370,119 @@ def test_tiny_decision_mlp_int8_and_veto_authority():
         rip = RippleReport(True, 1.2, 0.5, 0.05, "SHALLOW_RESOLVED", 0.08, "ripple")
         veto = apply_safety_veto(safe_rep, sharpness_var=120.0, ripple=rip)
         assert o_q8.label == "LAND_CANDIDATE" and veto.vetoed is True and veto.final_surface == SurfaceType.WATER
+
+
+def test_brown_sloped_dirt_not_misclassified_as_solid_branch():
+    """Dry brown sloped hillside (depth_std > 0.14m) must classify as UNSAFE_ROUGH, never SOLID_BRANCH."""
+    det = SurfaceDetector()
+    h, w = 36, 36
+    rng = np.random.default_rng(19)
+    rgb = np.clip(
+        np.full((h, w, 3), (125, 92, 68), dtype=np.int16) + rng.integers(-6, 7, size=(h, w, 3)),
+        0, 255,
+    ).astype(np.uint8)
+    # 22-degree continuous sloped hillside (depth_std > 0.16m)
+    xs = np.linspace(-0.7, 0.7, w, dtype=np.float32)
+    depth = np.tile(2.0 + 0.40 * xs, (h, 1)).astype(np.float32)
+    nir = np.full((h, w), 0.42, dtype=np.float32)
+
+    rep = det.analyze(rgb, depth, nir, altitude_m=2.0, stage=DescentStage.STAGE_1_SCREEN)
+    assert rep.surface_type == SurfaceType.UNSAFE_ROUGH, f"Expected UNSAFE_ROUGH, got {rep.surface_type}"
+    assert rep.surface_type != SurfaceType.SOLID_BRANCH
+
+
+def test_smooth_water_not_masked_by_sharpness_veto():
+    """Featureless calm water (sharpness=0) must remain WATER/DEPTH veto, never UNKNOWN/SHARPNESS."""
+    from water_physics import WaterPhysicsConfig, apply_safety_veto
+
+    det = SurfaceDetector()
+    rep_w = det.analyze(*_patch((35, 80, 130), np.nan, 0.10), altitude_m=2.0, stage=DescentStage.CRUISE)
+    v = apply_safety_veto(rep_w, sharpness_var=0.0, cfg=WaterPhysicsConfig())
+    assert v.vetoed is True
+    assert v.final_surface == SurfaceType.WATER
+    assert v.veto_source in ("DEPTH", "RIPPLE")
+
+
+def test_flight_loop_hook_runs_4frame_ripple_fft_and_sets_ripple_veto():
+    """SurfaceGuardModule must capture 4 frames when ripple FFT params are supplied and propagate RIPPLE veto."""
+    import math
+    cfg = GuardConfig(total_flight_time_s=100.0)
+    mod = SurfaceGuardModule(home_xyz=(0.0, 0.0, 1.5), cfg=cfg)
+    mod.guard.stage = DescentStage.STAGE_3_SOLIDITY  # Low-alt solidity test
+
+    frame_idx = {"i": 0}
+    dt_s, m_per_px = 0.05, 0.025
+    xs = np.arange(36, dtype=np.float32) * m_per_px
+
+    def wave_cam():
+        t = frame_idx["i"] * dt_s
+        frame_idx["i"] += 1
+        wave = 25.0 * np.sin(2.0 * math.pi * (xs / 0.50 - 0.68 * t))
+        rgb = np.clip(np.full((36, 36, 3), (120, 118, 115), dtype=np.float32) + wave[None, :, None], 0, 255).astype(np.uint8)
+        depth = np.full((36, 36), 0.65, dtype=np.float32)
+        nir = np.full((36, 36), 0.45, dtype=np.float32)
+        return rgb, depth, nir
+
+    dec, _ = mod.step(
+        dt=0.1, drone_xyz=(2.0, 0.0, 0.65), capture_fn=wave_cam,
+        frame_dt_s=dt_s, meters_per_px=m_per_px,
+    )
+    assert frame_idx["i"] == 4
+    assert mod.last_veto is not None and mod.last_veto.veto_source == "RIPPLE"
+    assert dec.hud.surface_type == SurfaceType.WATER
+
+
+def test_home_spot_never_evicted_after_20_spots_and_hazard_zones_logged():
+    """Home spot must survive >12 discovered spots; hazards must emit structured HazardZoneRecords."""
+    det = SurfaceDetector()
+    guard = BatteryRTHGuard(home_xyz=(0.0, 0.0, 2.0), cfg=GuardConfig(total_flight_time_s=600.0))
+    ok_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.CRUISE)
+    mud_rep = det.analyze(*_patch((70, 68, 50), 2.0, 0.25), altitude_m=2.0, stage=DescentStage.CRUISE)
+
+    for i in range(1, 21):
+        guard.update(0.1, (float(i * 3), 0.0, 2.0), ok_rep)
+
+    # Home (0,0) must still be retrievable when near origin
+    best = guard._best_spot((0.2, 0.0, 2.0), allow_perch=False)
+    assert best is not None and best.xyz == (0.0, 0.0, 2.0)
+
+    # Mud hazard must log a structured HazardZoneRecord + emit hazard_warning
+    dec = guard.update(0.1, (65.0, 0.0, 2.0), mud_rep)
+    assert dec.hazard_warning is not None
+    assert dec.hazard_warning.surface_type == SurfaceType.MUD_SWAMP
+    assert len(guard.hazard_zones) >= 1
+
+
+def test_rth_backtracks_path_memory_breadcrumbs():
+    """RTH transit should follow recorded path_memory breadcrumbs back rather than cutting straight."""
+    det = SurfaceDetector()
+    guard = BatteryRTHGuard(home_xyz=(0.0, 0.0, 2.0), cfg=GuardConfig(total_flight_time_s=600.0))
+    ok_rep = det.analyze(*_patch((145, 138, 120), 2.0, 0.62), altitude_m=2.0, stage=DescentStage.CRUISE)
+
+    # Record an L-shaped breadcrumb path: (0,0) -> (10,0) -> (10,10)
+    guard.path_memory = [(0.0, 0.0, 2.0), (10.0, 0.0, 2.0), (10.0, 10.0, 2.0)]
+    guard.trigger_rth()
+    dec = guard.update(0.1, (10.0, 12.0, 2.0), ok_rep)
+    assert dec.action == LandingAction.TRANSIT_TO_SPOT
+    assert dec.cmd is not None
+    # Must steer south toward (10, 10) first (vy < 0, |vx| near 0), NOT diagonally toward (0, 0)!
+    assert dec.cmd.vy < -0.5 and abs(dec.cmd.vx) < 0.2
+
+
+def test_qlora_dataset_never_approves_land_ok_on_solid_branch():
+    """Regression test for Bug #6: SOLID_BRANCH at normal battery must NEVER be labeled LAND_OK."""
+    import json, tempfile
+    from pathlib import Path
+    from training.qlora_worldstate_qwen import generate_balanced_dataset
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "sft.jsonl"
+        generate_balanced_dataset(p, count=250, seed=7)
+        for line in p.read_text(encoding="utf-8").splitlines():
+            msgs = json.loads(line)["messages"]
+            inp = json.loads(msgs[1]["content"])
+            out = json.loads(msgs[2]["content"])
+            sf = inp["world_state"]["surface_type"]
+            assert "action" in out and "hazard_warning" in out
+            if sf != "SAFE_LAND":
+                assert out["action"] != "LAND_OK", f"Unsafe LAND_OK generated for {sf}: {out}"

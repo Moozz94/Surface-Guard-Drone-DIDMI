@@ -75,6 +75,9 @@ class SurfaceReport:
     sharpness_var: float = 0.0
     water_depth_est_m: Optional[float] = None
     water_depth_regime: str = "NONE"
+    depth_std_m: float = 0.0
+    slope_deg: float = 0.0
+    nir_mean: float = 0.5
 
 
 @dataclass
@@ -84,6 +87,17 @@ class SpotRecord:
     priority: int
     solidity_score: float
     timestamp_s: float
+
+
+@dataclass(frozen=True)
+class HazardZoneRecord:
+    """Shareable hazard warning for Operator HUD, offline map overlay, and swarm."""
+    xyz: Tuple[float, float, float]
+    radius_m: float
+    surface_type: SurfaceType
+    confidence: float
+    timestamp_s: float
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,3 +135,4 @@ class GuardDecision:
     request_camera_rescan: bool
     hud: TelemetryHUDData
     pickup_xyz: Optional[Tuple[float, float, float]] = None
+    hazard_warning: Optional[HazardZoneRecord] = None

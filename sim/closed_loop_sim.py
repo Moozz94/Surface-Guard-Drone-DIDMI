@@ -150,6 +150,7 @@ def run_scenario_water_rth_divert(
             decision=dec,
             veto=mod.last_veto,
             ige=mod.last_ige,
+            report=mod.last_report,
         )
         if ws is not None:
             ws_packets.append(ws.to_json())

@@ -17,10 +17,16 @@ import json
 import random
 from pathlib import Path
 
-SYSTEM_PROMPT = (
-    "You are DIDMI's advisory drone safety reasoner. Given `world_state` and `decision_mlp`, "
-    "return ONLY strict JSON with decision, rth_possible, pilot_pickup_required, and short reason."
+UNIFIED_SYSTEM_PROMPT = (
+    "You are DIDMI's advisory drone coordinator. Given compact sensor/specialist reports, "
+    "return ONLY one strict JSON object: "
+    '{"action":"CONTINUE|AVOID_LEFT|AVOID_RIGHT|CLIMB_CLEAR|HOLD|ABORT_WATER|DIVERT_PICKUP|EMERGENCY_PERCH|LAND_OK",'
+    '"rth_possible":bool,"pilot_pickup_required":bool,'
+    '"hazard_warning":"NONE|WATER|MUD_SWAMP|SINKHOLE|GLASS_GLARE|LOOSE_CANOPY|UNKNOWN",'
+    '"reason":"concise 1-line explanation"}. '
+    "NEVER output LAND_OK on WATER, MUD_SWAMP, SINKHOLE, GLASS_GLARE, LOOSE_CANOPY, SOLID_BRANCH, or UNKNOWN."
 )
+SYSTEM_PROMPT = UNIFIED_SYSTEM_PROMPT
 
 
 def generate_balanced_dataset(out_jsonl: Path, count: int = 400, seed: int = 42) -> int:
@@ -36,24 +42,30 @@ def generate_balanced_dataset(out_jsonl: Path, count: int = 400, seed: int = 42)
         rth_ok = margin > 0.0
         pickup = not rth_ok
         is_solid = sf in {"SAFE_LAND", "SOLID_BRANCH"}
+        normal_land_ok = sf == "SAFE_LAND"
+        hazard_warn = "NONE" if is_solid else sf
         veto = "RIPPLE" if (sf == "WATER" and rng.random() < 0.7) else ("DEPTH" if not is_solid else "NONE")
         mlp_lbl = "LAND_CANDIDATE" if (sf == "SAFE_LAND" and rth_ok) else ("ESCALATE_LLM" if (sf == "SOLID_BRANCH" or not rth_ok) else "REJECT_HAZARD")
 
-        if batt <= 3.0 and sf == "SOLID_BRANCH":
-            dec = "EMERGENCY_PERCH"
-            why = f"Critical {batt}% battery; rigid SOLID_BRANCH verified for emergency perch. Pilot pickup required."
-        elif sf == "WATER":
-            dec = "ABORT_WATER"
+        if sf == "WATER":
+            act = "ABORT_WATER"
             why = f"WATER veto ({veto}); never land on water. {'RTH possible.' if rth_ok else 'Cannot RTH; divert to SAFE_LAND for pilot pickup.'}"
+        elif batt <= 3.0 and sf in {"SOLID_BRANCH", "SAFE_LAND"}:
+            act = "EMERGENCY_PERCH"
+            why = f"Critical {batt}% battery; solid {sf} verified for immediate emergency landing/perch. Pilot pickup required."
         elif not rth_ok:
-            dec = "DIVERT_PICKUP"
-            why = f"RTH needs {rth_need}% but have {batt}% (margin {margin:+.1f}%). Divert to safe spot; pilot pickup required."
-        elif not is_solid:
-            dec = "HOLD"
-            why = f"Reject {sf} ({veto}); hold/relocate to solid flat ground."
+            act = "DIVERT_PICKUP"
+            why = f"RTH needs {rth_need}% but have {batt}% (margin {margin:+.1f}%). Divert to nearest SAFE_LAND; pilot pickup required."
+        elif not normal_land_ok:
+            act = "HOLD"
+            why = (
+                f"SOLID_BRANCH is emergency-perch only (battery {batt}% > 3%); hold/relocate to flat SAFE_LAND."
+                if sf == "SOLID_BRANCH"
+                else f"Reject hazard {sf} ({veto}); log warning and hold/relocate to solid flat ground."
+            )
         else:
-            dec = "LAND_OK"
-            why = f"Solid {sf} cleared with positive RTH margin ({margin:+.1f}%)."
+            act = "LAND_OK"
+            why = f"Solid SAFE_LAND cleared with positive RTH margin ({margin:+.1f}%)."
 
         payload = {
             "world_state": {
@@ -68,13 +80,14 @@ def generate_balanced_dataset(out_jsonl: Path, count: int = 400, seed: int = 42)
             "decision_mlp": {"label": mlp_lbl, "conf": round(rng.uniform(0.65, 0.99), 2), "escalate": True},
         }
         target = {
-            "decision": dec,
+            "action": act,
             "rth_possible": rth_ok,
-            "pilot_pickup_required": pickup,
+            "pilot_pickup_required": pickup or (act == "EMERGENCY_PERCH"),
+            "hazard_warning": hazard_warn,
             "reason": why,
         }
         rows.append({"messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": UNIFIED_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
             {"role": "assistant", "content": json.dumps(target, separators=(",", ":"))},
         ]})

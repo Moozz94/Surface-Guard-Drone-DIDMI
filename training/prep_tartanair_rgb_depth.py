@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -32,6 +33,7 @@ from training.onnx_advisor import ONNXSurfaceAdvisor
 from water_physics import compute_image_sharpness
 
 CLASSES_7 = ("GLASS_GLARE", "LOOSE_CANOPY", "MUD_SWAMP", "SAFE_LAND", "SINKHOLE", "SOLID_BRANCH", "WATER")
+assert CLASSES_7 == tuple(c.value for c in ONNXSurfaceAdvisor.CANONICAL_7), "CLASSES_7 mismatch with ONNXSurfaceAdvisor.CANONICAL_7"
 VAL_TRAJS = {"P004"}
 
 
@@ -46,12 +48,8 @@ def _decode_tartanair_depth_m(png_bytes: bytes) -> np.ndarray:
 def _cnn_probs(adv: ONNXSurfaceAdvisor | None, rgb: np.ndarray) -> np.ndarray:
     if adv is None:
         return np.full(7, 1.0 / 7.0, dtype=np.float32)
-    img = adv._resize_rgb(rgb).astype(np.float32) / 255.0
-    x = (img.transpose(2, 0, 1)[None, ...] - adv.mean) / adv.std
-    logits = np.asarray(adv.sess.run(None, {adv.input_name: x})[0][0], dtype=np.float32)
-    s = logits - np.max(logits)
-    e = np.exp(s)
-    return (e / np.sum(e)).astype(np.float32)
+    _, _, canon_probs = adv.predict_probs(rgb)
+    return canon_probs
 
 
 def _geometry_metrics(depth: np.ndarray, alt_est_m: float) -> Tuple[float, float, float, float]:
@@ -95,17 +93,18 @@ def _label_patch(
 
 
 def main() -> None:
+    data_root = Path(os.environ.get("DIDMI_DATA_ROOT", str(_ROOT / "data")))
     ap = argparse.ArgumentParser(description="Extract real TartanAir V2 RGB+Depth feature NPZ")
     ap.add_argument(
         "--tartanair-dir",
         type=Path,
-        default=Path(r"G:\office\Moozz\DIDMI\data\raw\commercial\tartanair_v2\TerrainBlending\Data_easy"),
+        default=data_root / "raw" / "commercial" / "tartanair_v2" / "TerrainBlending" / "Data_easy",
     )
     ap.add_argument("--model-dir", type=Path, default=_ROOT / "models" / "v0.1-mobilenetv3-small")
     ap.add_argument(
         "--out",
         type=Path,
-        default=Path(r"G:\office\Moozz\DIDMI\data\processed\tartanair_decision_features.npz"),
+        default=data_root / "processed" / "tartanair_decision_features.npz",
     )
     ap.add_argument("--max-frames", type=int, default=240, help="Evenly sampled frames across trajectories")
     ap.add_argument("--seed", type=int, default=42)

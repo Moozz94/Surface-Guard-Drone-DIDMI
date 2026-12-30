@@ -6,7 +6,9 @@
 *.pem
 *.key
 kaggle.json
-*token*
+token.json
+*.token
+.hf_token
 
 # Datasets & local caches (keep off Git — host on HF Hub or cloud storage)
 data/
@@ -30,6 +32,7 @@ checkpoints/
 runs/
 artifacts/
 models/
+delete/
 
 # Python / notebooks / OS / IDE
 __pycache__/

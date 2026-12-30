@@ -284,92 +284,101 @@ def apply_safety_veto(
 ) -> VetoDecision:
     """
     NON-NEGOTIABLE decision & veto gate fusing:
-      1) camera sharpness,
-      2) water-ripple detector (immediate veto regardless of depth),
-      3) depth/rangefinder geometric report (always overrides RGB ML),
+      1) water-ripple detector (immediate WATER veto regardless of depth or blur),
+      2) depth/rangefinder physical hazards (WATER/GLASS/MUD/SINKHOLE/LOOSE_CANOPY always override blur/ML),
+      3) camera sharpness (blocks landing/perch approval on motion-blurred/defocused frames),
       4) optional neural advisory label (low-threshold hazard veto, high-threshold SAFE approval).
     """
     c = cfg or WaterPhysicsConfig()
     w_depth = ripple.depth_m if ripple is not None else depth_report.water_depth_est_m
     w_regime = ripple.depth_regime if ripple is not None else depth_report.water_depth_regime
+    sharp_clean = float(sharpness_var) if math.isfinite(sharpness_var) else 0.0
 
-    # 1. Sharpness gate (motion blur / fog / defocused lens -> refuse landing clearance)
-    if not math.isfinite(sharpness_var) or sharpness_var < c.sharpness_min_var:
-        return VetoDecision(
-            "VETO_REJECT", SurfaceType.UNKNOWN, True, "SHARPNESS",
-            float(sharpness_var) if math.isfinite(sharpness_var) else 0.0,
-            w_depth, w_regime,
-            f"VETO: Blurry/unreliable frame (sharpness={sharpness_var:.1f} < {c.sharpness_min_var:.1f})",
-        )
-
-    # 2. Water-ripple gate (ANY ripple -> immediate WATER veto even if shallow!)
+    # 1. Water-ripple gate (ANY ripple -> immediate WATER veto even if shallow or low-texture!)
     if ripple is not None and ripple.ripple_detected:
         return VetoDecision(
             "VETO_REJECT", SurfaceType.WATER, True, "RIPPLE",
-            float(sharpness_var), w_depth, w_regime,
+            sharp_clean, w_depth, w_regime,
             f"VETO: {ripple.reason}",
         )
 
-    # 3. Depth/rangefinder geometric authority (never overridden by RGB ML)
-    if not depth_report.is_solid or depth_report.surface_type in _HAZARD_CLASSES or depth_report.surface_type == SurfaceType.UNKNOWN:
+    # 2. Explicit depth/spectral physical hazards (never masked by sharpness gate!)
+    if depth_report.surface_type in _HAZARD_CLASSES:
+        src = "RIPPLE" if depth_report.water_depth_regime not in ("NONE", "INVALID", "") else "DEPTH"
         return VetoDecision(
-            "VETO_REJECT", depth_report.surface_type, True, "DEPTH",
-            float(sharpness_var), w_depth, w_regime,
+            "VETO_REJECT", depth_report.surface_type, True, src,
+            sharp_clean, w_depth, w_regime,
             f"VETO (Depth/Geometry): {depth_report.surface_type.value} ({depth_report.reason})",
         )
 
-    # 4. Optional ML advisor low-threshold hazard veto
+    # 3. Sharpness gate (blocks landing approval on blurry/defocused frames)
+    if not math.isfinite(sharpness_var) or sharpness_var < c.sharpness_min_var:
+        return VetoDecision(
+            "VETO_REJECT", SurfaceType.UNKNOWN, True, "SHARPNESS",
+            sharp_clean, w_depth, w_regime,
+            f"VETO: Blurry/unreliable frame (sharpness={sharp_clean:.1f} < {c.sharpness_min_var:.1f})",
+        )
+
+    # 4. Non-solid / UNKNOWN geometric rejection
+    if not depth_report.is_solid or depth_report.surface_type == SurfaceType.UNKNOWN:
+        return VetoDecision(
+            "VETO_REJECT", depth_report.surface_type, True, "DEPTH",
+            sharp_clean, w_depth, w_regime,
+            f"VETO (Depth/Geometry): {depth_report.surface_type.value} ({depth_report.reason})",
+        )
+
+    # 5. Optional ML advisor low-threshold hazard veto
     if advisor_label is not None:
         if not math.isfinite(advisor_conf):
             return VetoDecision(
                 "VETO_REJECT", SurfaceType.UNKNOWN, True, "LOW_CONF",
-                float(sharpness_var), w_depth, w_regime,
+                sharp_clean, w_depth, w_regime,
                 "VETO: Non-finite ML confidence",
             )
         if advisor_label in _HAZARD_CLASSES and advisor_conf >= c.hazard_veto_conf:
             return VetoDecision(
                 "VETO_REJECT", advisor_label, True, "ML_HAZARD",
-                float(sharpness_var), w_depth, w_regime,
+                sharp_clean, w_depth, w_regime,
                 f"VETO (ML Advisor): possible {advisor_label.value} (conf={advisor_conf:.2f})",
             )
 
-    # 5. SAFE_LAND clearance (strict asymmetric approval)
+    # 6. SAFE_LAND clearance (strict asymmetric approval)
     if depth_report.safe_for_normal_land:
         if depth_report.dropout_ratio > c.max_land_dropout or depth_report.porosity_ratio > c.max_land_porosity:
             return VetoDecision(
                 "VETO_REJECT", SurfaceType.UNKNOWN, True, "DEPTH",
-                float(sharpness_var), w_depth, w_regime,
+                sharp_clean, w_depth, w_regime,
                 "VETO: Depth dropout/porosity exceeded safe-land limit",
             )
         if advisor_label is None:
             return VetoDecision(
                 "ALLOW_LAND", SurfaceType.SAFE_LAND, False, "NONE",
-                float(sharpness_var), w_depth, w_regime,
+                sharp_clean, w_depth, w_regime,
                 f"ALLOW_LAND: Depth+sharpness verified (ML advisor absent; conf={depth_report.confidence:.2f})",
             )
         if advisor_label == SurfaceType.SAFE_LAND and advisor_conf >= c.safe_approve_conf:
             return VetoDecision(
                 "ALLOW_LAND", SurfaceType.SAFE_LAND, False, "NONE",
-                float(sharpness_var), w_depth, w_regime,
+                sharp_clean, w_depth, w_regime,
                 f"ALLOW_LAND: Depth+sharpness+ML agree (ml_conf={advisor_conf:.2f})",
             )
         return VetoDecision(
             "VETO_REJECT", SurfaceType.UNKNOWN, True,
             "DISAGREE" if advisor_label != SurfaceType.SAFE_LAND else "LOW_CONF",
-            float(sharpness_var), w_depth, w_regime,
+            sharp_clean, w_depth, w_regime,
             f"VETO: ML did not clear SAFE_LAND ({advisor_label.value}, conf={advisor_conf:.2f} < {c.safe_approve_conf:.2f})",
         )
 
-    # 6. Emergency perch only (SOLID_BRANCH / UNSAFE_ROUGH)
+    # 7. Emergency perch only (SOLID_BRANCH / UNSAFE_ROUGH)
     if depth_report.safe_for_perch:
         return VetoDecision(
             "ALLOW_PERCH_ONLY", depth_report.surface_type, False, "NONE",
-            float(sharpness_var), w_depth, w_regime,
+            sharp_clean, w_depth, w_regime,
             f"ALLOW_PERCH_ONLY: {depth_report.surface_type.value} (emergency use only)",
         )
 
     return VetoDecision(
         "VETO_REJECT", SurfaceType.UNKNOWN, True, "DEPTH",
-        float(sharpness_var), w_depth, w_regime,
+        sharp_clean, w_depth, w_regime,
         "VETO: Surface not cleared for landing or perch",
     )

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Deque, List, Optional, Tuple
 import math
 
@@ -13,6 +14,7 @@ from contracts import (
     AlertLevel,
     DescentStage,
     GuardDecision,
+    HazardZoneRecord,
     LandingAction,
     SpotRecord,
     SurfaceReport,
@@ -63,11 +65,14 @@ class BatteryRTHGuard:
 
         # Breadcrumb path memory for accurate RTH distance & backtrack
         self.path_memory: List[Tuple[float, float, float]] = [home_xyz]
-        self.spots: Deque[SpotRecord] = deque(maxlen=12)
-        self.spots.append(
-            SpotRecord(home_xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=0.0)
+        self._home_spot = SpotRecord(
+            home_xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=0.0
         )
+        self.spots: Deque[SpotRecord] = deque(maxlen=12)
         self.blacklist_xy: List[Tuple[float, float]] = []
+        self.hazard_zones: List[HazardZoneRecord] = []
+        self._last_hazard_warning: Optional[HazardZoneRecord] = None
+        self._rth_waypoints: List[Tuple[float, float, float]] = []
 
         # Flight / landing state
         self.rth_requested: bool = False
@@ -84,15 +89,53 @@ class BatteryRTHGuard:
     def set_home_xyz(self, xyz: Tuple[float, float, float]) -> None:
         """Update home / pilot / host position dynamically (SI meters)."""
         self.home_xyz = xyz
-        if self.spots:
-            self.spots[0] = SpotRecord(xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=self.elapsed_s)
+        self._home_spot = SpotRecord(
+            xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=self.elapsed_s
+        )
+        if self.path_memory:
+            self.path_memory[0] = xyz
 
     def trigger_rth(self) -> None:
-        """Operator or failsafe Return-to-Home trigger."""
+        """Operator or failsafe Return-to-Home trigger (initializes breadcrumb backtrack)."""
         self.rth_requested = True
-        self.active_target = SpotRecord(
-            self.home_xyz, SurfaceType.SAFE_LAND, priority=3, solidity_score=1.0, timestamp_s=self.elapsed_s
+        self.active_target = self._home_spot
+        self._rth_waypoints = list(reversed(self.path_memory))
+
+    def _record_hazard(
+        self, xyz: Tuple[float, float, float], surface: SurfaceReport, force: bool = False
+    ) -> Optional[HazardZoneRecord]:
+        if not force and (surface.is_solid or surface.surface_type == SurfaceType.UNKNOWN):
+            return None
+        for hz in self.hazard_zones:
+            if self._hdist(xyz, hz.xyz) <= self.cfg.blacklist_radius_m and hz.surface_type == surface.surface_type:
+                return hz
+        rec = HazardZoneRecord(
+            xyz=(round(xyz[0], 3), round(xyz[1], 3), round(xyz[2], 3)),
+            radius_m=self.cfg.blacklist_radius_m,
+            surface_type=surface.surface_type,
+            confidence=round(surface.confidence, 3),
+            timestamp_s=round(self.elapsed_s, 3),
+            reason=surface.reason,
         )
+        self.hazard_zones.append(rec)
+        return rec
+
+    def export_hazard_zones_jsonl(self, path: str | Path) -> int:
+        import json
+
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            for hz in self.hazard_zones:
+                f.write(json.dumps({
+                    "xyz_m": list(hz.xyz),
+                    "radius_m": hz.radius_m,
+                    "surface_type": hz.surface_type.value,
+                    "confidence": hz.confidence,
+                    "timestamp_s": hz.timestamp_s,
+                    "reason": hz.reason,
+                }) + "\n")
+        return len(self.hazard_zones)
 
     def update(
         self,
@@ -118,8 +161,9 @@ class BatteryRTHGuard:
             if self._hdist(drone_xyz, self.path_memory[-1]) >= self.cfg.waypoint_spacing_m:
                 self.path_memory.append(drone_xyz)
 
-        # Record solid spots discovered beneath the drone
+        # Record solid spots and structured hazard warnings discovered beneath the drone
         self._record_spot(drone_xyz, surface)
+        self._last_hazard_warning = self._record_hazard(drone_xyz, surface)
 
         # 2. Compute RTH & Nearest Viable Landing Spot Predictions
         rth_dist_m = self._path_back_distance_m(drone_xyz)
@@ -161,7 +205,8 @@ class BatteryRTHGuard:
                 rth_possible=False, pilot_pickup_required=True, pickup_target_xyz=drone_xyz,
             )
             return GuardDecision(
-                LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud, drone_xyz
+                LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud, drone_xyz,
+                hazard_warning=self._last_hazard_warning,
             )
 
         # 4. Determine Alert Tier (checks BOTH safe-landing time AND RTH-to-home/pilot reachability)
@@ -176,7 +221,10 @@ class BatteryRTHGuard:
                     spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
                     rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
                 )
-                return GuardDecision(LandingAction.WAVE_OFF_CLIMB, True, None, VelocityCmd(0, 0, 0.75, 0), True, hud)
+                return GuardDecision(
+                    LandingAction.WAVE_OFF_CLIMB, True, None, VelocityCmd(0, 0, 0.75, 0), True, hud,
+                    hazard_warning=self._last_hazard_warning,
+                )
             self.stage = DescentStage.CRUISE
             self.active_target = None
 
@@ -209,7 +257,10 @@ class BatteryRTHGuard:
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
                 rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
-            return GuardDecision(action, False, best_spot.xyz if best_spot else None, None, request_rescan, hud)
+            return GuardDecision(
+                action, False, best_spot.xyz if best_spot else None, None, request_rescan, hud,
+                hazard_warning=self._last_hazard_warning,
+            )
 
         # 8. RTH, Safe-Land Divert (incl. RTH unreachable -> pilot pickup), or Critical Solid-Branch Search
         return self._handle_divert_and_descent(
@@ -239,11 +290,11 @@ class BatteryRTHGuard:
                 and self._hdist(candidate.xyz, self.home_xyz) >= 0.2
             )
         ):
-            self.active_target = (
-                SpotRecord(self.home_xyz, SurfaceType.SAFE_LAND, 3, 1.0, self.elapsed_s)
-                if alert == AlertLevel.RTH_ACTIVE
-                else candidate
-            )
+            if alert == AlertLevel.RTH_ACTIVE and not self._is_blacklisted(self._home_spot.xyz):
+                self.active_target = self._home_spot
+                self._rth_waypoints = list(reversed(self.path_memory))
+            else:
+                self.active_target = candidate
 
         here_ok = surface.safe_for_normal_land or (allow_perch and surface.safe_for_perch and surface.is_solid)
         if alert != AlertLevel.RTH_ACTIVE and here_ok and self.stage == DescentStage.CRUISE and not self._is_blacklisted(drone_xyz):
@@ -262,15 +313,30 @@ class BatteryRTHGuard:
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
                 rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
-            return GuardDecision(LandingAction.TRANSIT_TO_SPOT, True, None, VelocityCmd(0.8, 0.0, 0.0, 0.35), True, hud)
+            return GuardDecision(
+                LandingAction.TRANSIT_TO_SPOT, True, None, VelocityCmd(0.8, 0.0, 0.0, 0.35), True, hud,
+                hazard_warning=self._last_hazard_warning,
+            )
 
         dist = self._hdist(drone_xyz, self.active_target.xyz)
         if pickup_required:
             pickup_target = self.active_target.xyz
         if dist > self.cfg.spot_arrival_radius_m and self.stage == DescentStage.CRUISE:
-            dx, dy = self.active_target.xyz[0] - drone_xyz[0], self.active_target.xyz[1] - drone_xyz[1]
+            steer_xyz = self.active_target.xyz
+            if alert == AlertLevel.RTH_ACTIVE and self._rth_waypoints:
+                pop_r = max(0.8, self.cfg.spot_arrival_radius_m)
+                while self._rth_waypoints and self._hdist(drone_xyz, self._rth_waypoints[0]) <= pop_r:
+                    self._rth_waypoints.pop(0)
+                if self._rth_waypoints:
+                    steer_xyz = self._rth_waypoints[0]
+            dx, dy = steer_xyz[0] - drone_xyz[0], steer_xyz[1] - drone_xyz[1]
+            sdist = math.hypot(dx, dy)
             spd = min(self.cfg.return_speed_mps, max(0.5, dist))
-            cmd = VelocityCmd((dx / (dist + 1e-6)) * spd, (dy / (dist + 1e-6)) * spd, 0.0, 0.0)
+            cmd = (
+                VelocityCmd((dx / sdist) * spd, (dy / sdist) * spd, 0.0, 0.0)
+                if sdist > 1e-6
+                else VelocityCmd(0.0, 0.0, 0.0, 0.0)
+            )
             if pickup_required:
                 need_pct = self._time_to_pct(self._est_time_s(dist, drone_xyz[2]))
                 msg = (
@@ -288,7 +354,7 @@ class BatteryRTHGuard:
             )
             return GuardDecision(
                 LandingAction.TRANSIT_TO_SPOT, True, self.active_target.xyz, cmd, rescan, hud,
-                pickup_xyz=pickup_target,
+                pickup_xyz=pickup_target, hazard_warning=self._last_hazard_warning,
             )
 
         # Multi-Stage Descent (Stage 1 -> Stage 2 -> Stage 3 Solidity/Propwash Check)
@@ -307,10 +373,12 @@ class BatteryRTHGuard:
                 rem_s, surface, alert, True, False,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
                 f"STAGE 1 OK ({surface.surface_type.value}): Descending",
+                rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
             return GuardDecision(
                 LandingAction.DESCEND_STAGE_1, True, self.active_target.xyz,
                 VelocityCmd(0, 0, -self.cfg.descent_speed_mps, 0), False, hud,
+                pickup_xyz=pickup_target, hazard_warning=self._last_hazard_warning,
             )
 
         if z > self.cfg.stage2_min_alt_m:
@@ -322,10 +390,12 @@ class BatteryRTHGuard:
                 rem_s, surface, alert, True, True,
                 spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
                 f"STAGE 2 VERIFY ({self._confirm_count}/{self.cfg.stage_confirm_frames}): {surface.surface_type.value}",
+                rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
             )
             return GuardDecision(
                 LandingAction.HOVER_STAGE_2_SCAN, True, self.active_target.xyz,
                 VelocityCmd(off_x * 0.25, off_y * 0.25, vz, 0), True, hud,
+                pickup_xyz=pickup_target, hazard_warning=self._last_hazard_warning,
             )
 
         # Stage 3: Pre-touchdown solidity & propwash verification
@@ -343,10 +413,12 @@ class BatteryRTHGuard:
             rem_s, surface, alert, True, False,
             spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct,
             f"STAGE 3 SOLIDITY OK ({surface.surface_type.value}): Final descent",
+            rth_possible=rth_possible, pilot_pickup_required=pickup_required, pickup_target_xyz=pickup_target,
         )
         return GuardDecision(
             LandingAction.DESCEND_STAGE_3_SOLIDITY, True, self.active_target.xyz,
             VelocityCmd(off_x * 0.2, off_y * 0.2, -0.22, 0), False, hud,
+            pickup_xyz=pickup_target, hazard_warning=self._last_hazard_warning,
         )
 
     def _handle_terminal(
@@ -373,6 +445,7 @@ class BatteryRTHGuard:
             return GuardDecision(
                 LandingAction.EMERGENCY_PERCH_DESCENT, True, drone_xyz,
                 VelocityCmd(off_x * 0.35, off_y * 0.35, -0.28, 0), False, hud,
+                hazard_warning=self._last_hazard_warning,
             )
 
         escape = self._best_spot(drone_xyz, allow_perch=True)
@@ -388,20 +461,28 @@ class BatteryRTHGuard:
             spot_dist_m, t_land_s, batt_land_pct, rth_dist_m, rth_time_s, rth_batt_pct, rth_margin_pct, msg,
         )
         return GuardDecision(
-            LandingAction.EMERGENCY_PERCH_DESCENT, True, escape.xyz if escape else None, cmd, True, hud
+            LandingAction.EMERGENCY_PERCH_DESCENT, True, escape.xyz if escape else None, cmd, True, hud,
+            hazard_warning=self._last_hazard_warning,
         )
 
     def _wave_off(self, alert, drone_xyz, surface, rem_s, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m) -> GuardDecision:
         self.blacklist_xy.append((drone_xyz[0], drone_xyz[1]))
+        self._last_hazard_warning = self._record_hazard(drone_xyz, surface, force=True)
         self.active_target = None
+        self._rth_waypoints = []
+        self._confirm_count = 0
         self.stage = DescentStage.WAVE_OFF_CLIMB
         self._wave_off_z = drone_xyz[2] + self.cfg.wave_off_climb_m
         msg = f"ABORT DESCENT: {surface.surface_type.value} ({surface.reason}) -> Blacklisted & climbing"
         hud = self._hud(rem_s, surface, alert, False, True, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m, msg)
-        return GuardDecision(LandingAction.WAVE_OFF_CLIMB, True, None, VelocityCmd(0, 0, 0.75, 0), True, hud)
+        return GuardDecision(
+            LandingAction.WAVE_OFF_CLIMB, True, None, VelocityCmd(0, 0, 0.75, 0), True, hud,
+            hazard_warning=self._last_hazard_warning,
+        )
 
     def _disarm(self, alert, drone_xyz, surface, rem_s, spot_d, t_l, b_l, rth_d, rth_t, rth_b, rth_m) -> GuardDecision:
         self.disarmed = True
+        self._confirm_count = 0
         self.stage = DescentStage.FINAL_TOUCHDOWN
         msg = f"TOUCHDOWN & DISARM on {surface.surface_type.value} | Pickup=({drone_xyz[0]:.2f}, {drone_xyz[1]:.2f}, {drone_xyz[2]:.2f}m)"
         hud = self._hud(
@@ -409,7 +490,8 @@ class BatteryRTHGuard:
             pilot_pickup_required=True, pickup_target_xyz=drone_xyz,
         )
         return GuardDecision(
-            LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud, pickup_xyz=drone_xyz
+            LandingAction.CUT_MOTORS_DISARM, True, drone_xyz, VelocityCmd(0, 0, 0, 0), False, hud,
+            pickup_xyz=drone_xyz, hazard_warning=self._last_hazard_warning,
         )
 
     def _record_spot(self, xyz: Tuple[float, float, float], surface: SurfaceReport) -> None:
@@ -424,7 +506,8 @@ class BatteryRTHGuard:
     def _best_spot(
         self, xyz: Tuple[float, float, float], allow_perch: bool, max_time_s: Optional[float] = None
     ) -> Optional[SpotRecord]:
-        valid = [s for s in self.spots if not self._is_blacklisted(s.xyz) and (allow_perch or s.priority == 3)]
+        candidates = [self._home_spot, *self.spots]
+        valid = [s for s in candidates if not self._is_blacklisted(s.xyz) and (allow_perch or s.priority == 3)]
         if not valid:
             return None
         if max_time_s is not None:
